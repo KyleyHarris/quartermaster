@@ -1,0 +1,8 @@
+# What this repository recommends to engineroom for its own checkouts: a developer's own settings
+# win section by section; whatever they leave out is taken from here.
+#
+# The repository will run one server, the gateway. Each checkout serves it on its own slot's port,
+# so a worktree under test never takes the address the main clone's gateway answers on.
+
+[ports]
+gateway = 21000

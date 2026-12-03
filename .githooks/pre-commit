@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# pre-commit: checks the lines a commit adds for personal or machine details. Enabled by
+# scripts/install-hooks.sh, which points git at this folder. A hook of the same name that the
+# machine keeps in the repository's own hooks folder still runs afterwards, so a machine's own
+# checks are added to this one, never replaced by it.
+root="$(git rev-parse --show-toplevel)" || exit 1
+bash "$root/scripts/check-personal.sh" staged || { echo "commit refused: the lines above carry personal or machine details (scripts/check-personal.sh)" >&2; exit 1; }
+own="$(git rev-parse --git-common-dir)/hooks/pre-commit"
+if [ -x "$own" ]; then exec "$own" "$@"; fi
+exit 0

@@ -1,0 +1,9 @@
+# Personal, per-machine material at any depth (plans, memory, notes) never enters the repository.
+**/local/
+
+# Build output.
+/bin/
+/dist/
+
+# Finder window settings: per machine.
+.DS_Store

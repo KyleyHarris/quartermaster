@@ -1,0 +1,12 @@
+# Runs the gate on every push and pull request, so the check for personal or machine details does
+# not depend on any one machine having its hooks installed.
+name: verify
+on:
+  push:
+  pull_request:
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/verify.sh
