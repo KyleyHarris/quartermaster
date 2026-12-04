@@ -2,8 +2,8 @@
 
 A small gateway that shares one machine's local models fairly between the programs that use them.
 
-**Status: design only.** Nothing is built yet. See `docs/design.md` for the draft design and
-`docs/decisions.md` for what has been decided and why.
+**Status: design only.** Nothing is built yet. See `docs/design.md` for the design and the
+questions it leaves open, and `docs/decisions.md` for what has been decided and why.
 
 ## The idea
 
@@ -15,9 +15,9 @@ who goes next.
   divided by those weights. A low weight is slower and is never locked out.
 - **A client asks for a role, not a model.** `general`, `fast`, `ocr` and the rest are names the
   manifest maps to whatever model or service serves them today.
-- **Private unless stated otherwise.** Work leaves the machine for a cloud model only where the
-  manifest allows it, only when waiting locally would take too long, and only within a spending
-  limit.
+- **Local unless the request asks for the cloud.** A request is served either on the machine or
+  by a cloud model, and the client says which by the role it asks for. A cloud model serves only
+  clients the manifest allows. Local models are built first, cloud models second.
 - **It knows nothing about the work.** It never reads a request to decide what it is.
 
 ## Working on it

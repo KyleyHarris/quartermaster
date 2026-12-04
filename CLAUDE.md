@@ -1,15 +1,17 @@
 # quartermaster
 
 A gateway that shares one machine's local models between client programs by
-weighted shares. Decisions live in `docs/decisions.md`; the draft design in `docs/design.md`.
+weighted shares. Decisions live in `docs/decisions.md`; the design in `docs/design.md`.
 
 ## Rules specific to this repo
 
 - **No personal data, ever.** This repository is public and git history cannot be taken back. No
-  machine names, network addresses, user names, home paths, account names, project names, port
-  numbers or credentials belonging to a real setup: not in code, tests, fixtures, examples, docs
-  or commit messages. A real setup lives in its own manifest outside this repository. Tests and
-  examples use invented names (`app-a`, `host.example`).
+  machine names, network addresses, user names, home paths, account names, project names or
+  credentials belonging to a real setup: not in code, tests, fixtures, examples, docs
+  or commit messages. The repository stands alone and refers only to public things: never to a
+  private repository, project, configuration or machine. A real setup lives in its own manifest
+  outside this repository. Tests and examples use invented names (`app-a`, `host.example`). A
+  commit's author and committer are public by intent and are not covered (D-007).
 - **Nothing says where anything came from.** A decision states the problem in general terms. No
   account of who asked, what it was built for or what it was compared with.
 - **The check is mechanical and is never bypassed.** `scripts/check-personal.sh` runs from the
