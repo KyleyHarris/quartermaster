@@ -18,7 +18,7 @@ if bash scripts/tests/check-personal.sh >/tmp/qm-check-tests.$$ 2>&1; then tail 
 rm -f /tmp/qm-check-tests.$$
 
 step "shell scripts parse"
-for f in scripts/*.sh scripts/tests/*.sh .githooks/*; do bash -n "$f" || fail=1; done
+for f in scripts/*.sh scripts/tests/*.sh .githooks/* .engineroom/up .engineroom/down; do bash -n "$f" || fail=1; done
 [ "$fail" -eq 0 ] && echo "  ok"
 
 if [ -f go.mod ]; then
