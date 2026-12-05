@@ -279,3 +279,108 @@ answer as data.
   take its input and keep no record as above; and whether its streamed output carries through as a
   streamed answer.
 
+
+## D-014 Quality is measured by a program in this repository that is a client of the gateway
+
+**Status:** Decided, 2026-12-05.
+
+Whether a model gives answers of the quality its role or grade (D-015) is meant for is measured by
+an evaluation program kept in this repository. It sends a fixed set of cases to the gateway as an
+ordinary client, with its own key and weight, and scores the answers that come back.
+
+- **A client, never part of the gateway.** Scoring an answer means reading it, which the gateway
+  never does (D-001). As a client, the program also tests the whole path a real request takes,
+  the role's and grade's defaults included.
+- **Tested with invented content only.** The repository holds the program and example cases made
+  up for it (D-007). A real set of cases, built from a setup's own work, and the reports of its
+  runs belong to that setup, outside this repository, like its manifest (D-011).
+- How the cases are scored is open (design, question 14).
+- **Considered: a separate tool outside this repository.** Lost because the program and the
+  manifest shape it reads change together, and keeping them in one place lets each change be
+  tested against the other.
+
+## D-015 Local grades, defined in the manifest
+
+**Status:** Decided, 2026-12-05.
+
+A setup may run several local models of different strength, and one model at different settings
+(its reasoning on or off) is a different grade of work again. The manifest names these as local
+grades: each grade is a loaded model and the settings it runs with. Every grade is defined in the
+manifest; their names and how many there are belong to its owner, and the gateway assumes none.
+
+- **A role names a grade or a model, never both.** A role that names a grade moves to a new model
+  when the grade's line changes, so changing the model behind a strength of work is one edit.
+  Defaults apply in order: the grade's, then the role's over them, then what the request set over
+  both.
+- **Clients still ask for roles** (D-002). There is no role that asks for a local grade directly,
+  since a client asking for a strength, not a task, could not later be moved to a model or service
+  suited to its task without changing it.
+- **Local grades are not cloud levels.** The cloud levels (D-005) are far stronger than the local
+  models a setup is expected to run, so a name shared by a grade and a level would mean two
+  different things. The two are separate ladders and are never compared by name. Overflow, when it
+  is built (D-010), still takes a local role to the cloud level that role names.
+- **Slots are declared on the model.** Roles and grades now reach a model without naming it, so
+  the model's slots are written once, on the model, and no longer on a role. Every model states
+  its slots: a model without them is a manifest error, not one request at a time, since the
+  number is what the model's entry is for and a guess would leave it running with a value nobody
+  chose.
+- **Considered: one scale shared by local grades and cloud levels.** Lost because the cloud levels
+  are far stronger, so the same name would promise the same quality and not deliver it.
+- **Considered: no grades, each role naming its model.** Lost because with several local models of
+  different strength, moving every role of one strength to a new model means editing each role.
+
+## D-016 Choices made while building the local gateway
+
+**Status:** Decided, 2026-12-05, for the items below. Other choices made while building are
+added here as they are agreed.
+
+- **The address is always given.** `serve` takes `-listen` with no default. The installed
+  gateway's port belongs to the machine's own setup (D-011), and a development run is given its
+  checkout's port, so a default would be a port no run should take by accident. The address must
+  name its host: one with no host answers on every network the machine has, which D-012 allows
+  only on purpose, so `-listen :PORT` is refused and the machine-only form is `127.0.0.1:PORT`.
+- **A streamed answer is logged without token counts unless the client asked for them.** The
+  model server reports counts in a stream only when the request asks (`stream_options` with
+  `include_usage`). Adding that to a request would add a chunk to the answer the client gets,
+  which some OpenAI-style clients do not expect. Shares are counted in slot time (D-003), so the
+  counts are a record, not something the gateway decides with.
+- **Considered: a default address on the machine's loopback.** Lost because the only port worth
+  defaulting to is the installed gateway's, which development runs must never take.
+- **Considered: asking for counts on every streamed request.** Lost because it changes the answer
+  the client gets, which a gateway that only passes answers through must not do.
+
+## D-017 The rest of the local gateway's surface
+
+**Status:** Proposed, 2026-12-05: made while building, not yet agreed. Each stands as built until
+it is agreed or changed.
+
+- **A setting the manifest reader does not know is an error,** never skipped. The manifest is
+  edited by hand and decides who may use what, so a misspelt setting silently ignored would leave
+  the gateway running with a value nobody chose.
+- **The manifest is read once, at start.** A change takes a restart. Reading it again while
+  running would need a rule for requests already waiting under the old one, and nothing needs it
+  yet.
+- **Refusals use the OpenAI-style error shape** with a code for each kind: `missing_key`,
+  `unknown_key`, `role_not_allowed`, `bad_request`, `request_too_large`, `backend_unreachable`
+  and `not_admin`. A client already reads that shape, and the code lets it tell the refusals
+  apart.
+- **A role that does not exist is refused like one the client may not use,** so a client cannot
+  find out which roles exist beyond its own.
+- **`GET /healthz` needs no key,** so a start script can wait for the gateway without holding
+  one. It says only that the gateway is up.
+- **Administration is `POST /admin/pause`, `POST /admin/resume` and `GET /admin/status`,** each
+  needing the administration key (D-012), each answering with the state after it.
+- **The role and the path are logged only once the client is known to be allowed the role,** so
+  the log never holds text a caller typed freely, from anyone who can reach the port. An
+  authorised client's path is logged, since it says which kind of call was made.
+- **A default that cannot be sent as JSON refuses the manifest,** as does a second backend at an
+  address another already has. Each would otherwise leave the gateway running other than the
+  manifest says: a setting dropped from every request, or one model with two sets of slots.
+- **The answer passes through as the backend sent it,** its own `model` field and any redirect
+  included, and one the backend breaks off reaches the client broken. Roles are how a client
+  asks, not a secret: rewriting the model field would mean reading and changing every answer and
+  every streamed piece, which D-016's reasoning rules out.
+- **The largest request is 64 MiB.** Requests carry images as text, so the limit is generous; it
+  exists so one request cannot take the machine's memory.
+- **Stopping gives running requests 20 seconds to finish,** then ends them, since the process is
+  going away.

@@ -1,7 +1,8 @@
 # Design
 
-Nothing here is built. This is the design the decisions in `decisions.md` lead to. The questions
-it leaves open are listed at the end.
+This is the design the decisions in `decisions.md` lead to. The local gateway is built, as
+described under "What is built"; the cloud parts are not yet (D-010). The questions the design
+leaves open are listed at the end.
 
 ## What it is
 
@@ -24,8 +25,10 @@ A client changes two things to use it: the address it calls and the key it sends
 | Client | A program that sends requests. It has a key, a weight and a list of roles it may use. |
 | Role | A named capability a client asks for in the request's `model` field. |
 | Backend | Something on the machine that can serve a role: a local model server or a local service. |
+| Model | A loaded model on a backend, with the number of slots it has. |
 | Slot | One request running on a backend's model. A model has a fixed number of slots. |
 | Share | The fraction of slot time a client is owed when others are also waiting. |
+| Grade | A local strength of work: a model and the settings it runs with (D-015). |
 | Level | A grade of cloud capability: a provider, a model and an effort setting. |
 | Provider | A cloud model service, described in the manifest by how it is reached. |
 
@@ -33,10 +36,11 @@ A client changes two things to use it: the address it calls and the key it sends
 
 1. **Identify.** The request's key names its client. A missing or unknown key is refused.
 2. **Authorise.** The role must be one the client may use.
-3. **Resolve.** The manifest maps the role to a backend, a model and default settings, or, for a
-   `cloud-<level>` role, to that level's provider, model and effort. Defaults fill in what the
-   request left out; they never override what it set. A request is local or cloud by its role
-   alone, and stays so (D-010).
+3. **Resolve.** The manifest maps the role to a model, directly or through a grade (D-015), and
+   default settings, or, for a `cloud-<level>` role, to that level's provider, model and effort.
+   Defaults fill in what the request left out; they never override what it set. A role's
+   defaults apply over its grade's. A request is local or cloud by its role alone, and stays so
+   (D-010).
 4. **Wait or run.** If the model has a free slot, the request runs. Otherwise it waits. Whether a
    request for a cloud level waits at all is open (question 13).
 5. **Cloud failing.** A request for a cloud level that the provider fails, its subscription's
@@ -73,20 +77,45 @@ provider = "anthropic"
 model    = "claude-opus-5-5"
 effort   = "xhigh"
 
-[roles.general]
+# Each loaded model: the backend that serves it, its id there and how many requests it runs at
+# once. The slots belong to the model, so every grade and role on it shares them.
+[models.big]
 backend = "local"
-model   = "big-model"
+id      = "big-model"
 slots   = 4
-
-[roles.ocr]                    # a second role on the same loaded model, with its own defaults
+[models.small]
 backend = "local"
-model   = "big-model"
-defaults = { temperature = 0, reasoning = "none" }
+id      = "small-model"
+slots   = 4
+[models.embedder]
+backend = "local"
+id      = "embedding-model"
+slots   = 2
+
+# The local grades (D-015). Their names and how many there are belong to this manifest: here a
+# small model, and a big one with its reasoning off and on. They are not the cloud levels above.
+[grades.low]
+model    = "small"
+defaults = { reasoning_effort = "none" }
+[grades.medium]
+model    = "big"
+defaults = { reasoning_effort = "none" }
+[grades.high]
+model    = "big"
+defaults = { reasoning_effort = "high" }
+
+[roles.general]
+grade = "medium"
+
+[roles.ocr]                    # names a model directly, with defaults of its own
+model    = "big"
+defaults = { temperature = 0, reasoning_effort = "none" }
 
 [roles.fast]
-backend = "local"
-model   = "small-model"
-slots   = 4
+grade = "low"
+
+[roles.embed]
+model = "embedder"
 
 [admin]
 key = "sha256:..."             # the administration key's hash, for the pause switch (D-012)
@@ -109,9 +138,11 @@ weight = 1
 roles  = ["fast", "embed"]
 ```
 
-Slots belong to the loaded model, not the role: `general` and `ocr` above share the same four.
-Each level is also a role, named `cloud-` and the level: `cloud-standard` above asks for the
-standard level directly, and a client may use it only if its `roles` list it and its `cloud`
+Slots belong to the loaded model, not the role or the grade: `general`, `ocr` and the `medium`
+and `high` grades above share the big model's four. A role names a grade or a model, never both,
+and a client asks for a role, never for a grade (D-015): changing the model behind `medium`
+moves `general` with it, and no client changes. Each level is also a role, named `cloud-` and
+the level: `cloud-standard` above asks for the standard level directly, and a client may use it only if its `roles` list it and its `cloud`
 allows it.
 
 ## Sharing slots
@@ -126,6 +157,47 @@ a slot frees, it goes to the waiting client with the lowest scaled count.
 
 A pause switch stops new work starting on local backends, for times the machine is needed for
 something else. Waiting requests stay queued; running ones finish.
+
+## What is built
+
+The local gateway: everything above except three things. The cloud parts are not built, and a
+manifest that names them is refused until they are. A request cannot yet lower its own weight
+(question 9): every request runs at its client's weight. Non-model backends (question 6) are not
+built: a backend is an OpenAI-style model server. The choices below that D-016 does not record
+are proposed in D-017.
+
+| Route | Key | What it does |
+|---|---|---|
+| `POST /v1/...` | a client's | The path of a request above. The path and query pass to the backend unchanged. |
+| `GET /v1/models` | a client's | The roles that client may use, as an OpenAI-style list of models. |
+| `GET /healthz` | none | Says the gateway is up, so a start script can wait for it. |
+| `POST /admin/pause`, `POST /admin/resume` | the administration key | The pause switch, then the status. |
+| `GET /admin/status` | the administration key | Whether it is paused; each model's slots, running count and waiting clients. |
+
+- **Refusals** use the shape an OpenAI-style client already reads, `{"error": {"message",
+  "type", "code"}}`, with codes `missing_key` and `unknown_key` (401), `role_not_allowed` (403,
+  the same for a role that does not exist), `bad_request` (400), `request_too_large` (413, over
+  64 MiB), `backend_unreachable` (502) and `not_admin` (401 on the administration routes).
+- **What the backend gets:** the request with the role replaced by the model's id at the backend,
+  the defaults only where the request left a field out, and every other field's value as it was
+  sent. The JSON around the values is written again: fields in name order, the whitespace
+  between a value's parts removed, and a field named twice kept once, with its last value. The
+  path is as the client escaped it, and the client's headers pass without its key (in
+  `Authorization` or `X-Api-Key`), its cookies, or those that describe only its connection.
+- **What the client gets:** the backend's answer as it was sent, status, headers and body, the
+  backend's own `model` field and redirects included. An answer the backend breaks off part way
+  reaches the client broken, never as an answer that looks whole.
+- **The log** is one JSON line for each request, on standard output: `outcome` (`served`,
+  `refused`, `gave_up_waiting`, `client_left`, `backend_unreachable` or `backend_broke_off`),
+  `status`, `path`, `client`, `role`, `backend`, `model`, `wait_ms`, `run_ms`, and
+  `prompt_tokens` and `completion_tokens` when the answer reported them (D-016). The role and
+  the path are written only once the client is known to be allowed the role, so the log holds
+  nothing a caller typed freely: a refused request is logged with neither. An authorised
+  client's path is logged. There is no field for text.
+- **The manifest** is read once, at start. A setting the reader does not know is an error, and
+  so is a default that cannot be sent as JSON (TOML allows `nan` and `inf`) and two backends at
+  one address.
+- **Stopping** takes no new requests and gives running ones 20 seconds to finish.
 
 ## What it does not do
 
@@ -163,3 +235,12 @@ something else. Waiting requests stay queued; running ones finish.
 13. **Shares in the cloud:** whether a request for a cloud level waits its turn by weighted share,
    or in any queue at all. Sharing slots above is written for local slots only. Settled before the
    cloud work.
+14. **How quality is scored** (D-014). Proposed, not agreed: each grade has a set of cases for the
+   kind of work it is meant for, and a pass mark for each set. A case holds its input, what a right
+   answer is (exact fields, labels or a written rubric) and the failure it guards against. Scoring
+   is by code first (exact or normalised match, figures within a tolerance, a schema, a label),
+   against a checked reference answer second, and by a cloud level judging a rubric last, that
+   judge first checked against cases graded by hand. Each case runs several times, since a local
+   model is not repeatable when several slots run at once, and the report gives the pass rate with
+   the time and tokens each grade took. A run against a model expected to fail, and one with
+   answers spoilt on purpose, shows the scoring can fail.

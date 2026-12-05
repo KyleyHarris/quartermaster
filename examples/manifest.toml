@@ -1,0 +1,76 @@
+# An example manifest with invented names. A real one belongs to the machine's own setup, outside
+# this repository. Check one with: quartermaster check -manifest FILE
+
+# Something on the machine that serves models: an OpenAI-style server at this address.
+[backends.local]
+kind = "openai"
+url  = "http://127.0.0.1:1234/v1"
+
+# A loaded model on a backend: its id there, and its slots, how many requests it runs at once.
+# The slots belong to the model, so every grade and role on it shares them. Every model states them.
+[models.big]
+backend = "local"
+id      = "big-model"
+slots   = 4
+
+[models.small]
+backend = "local"
+id      = "small-model"
+slots   = 4
+
+[models.embedder]
+backend = "local"
+id      = "embedding-model"
+slots   = 2
+
+# A local grade is a model and the settings it runs with. The names and how many there are belong
+# to whoever keeps this file; here a small model, and a big one with its reasoning off and on.
+[grades.low]
+model    = "small"
+defaults = { reasoning_effort = "none" }
+
+[grades.medium]
+model    = "big"
+defaults = { reasoning_effort = "none" }
+
+[grades.high]
+model    = "big"
+defaults = { reasoning_effort = "high" }
+
+# A role is what a client asks for in a request's "model" field. It names a grade or a model,
+# never both. Changing the model behind a grade moves every role on it, and no client changes.
+[roles.general]
+grade = "medium"
+
+# A role may name a model directly, with defaults of its own. Defaults fill in what a request
+# leaves out and never replace what it set; a role's defaults replace its grade's, key by key.
+[roles.ocr]
+model    = "big"
+defaults = { temperature = 0, reasoning_effort = "none" }
+
+[roles.fast]
+grade = "low"
+
+[roles.embed]
+model = "embedder"
+
+# The administration key's hash, for the pause switch. Make one with: quartermaster key new admin
+[admin]
+key = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+
+# A client is a program that sends requests. key is the hash 'quartermaster key new NAME' prints,
+# never the key itself. When the machine is busy, slot time divides by weight.
+[clients.app-a]
+key    = "sha256:0000000000000000000000000000000000000000000000000000000000000002"
+weight = 6
+roles  = ["general", "ocr", "fast", "embed"]
+
+[clients.app-b]
+key    = "sha256:0000000000000000000000000000000000000000000000000000000000000003"
+weight = 3
+roles  = ["general", "fast"]
+
+[clients.scripts]
+key    = "sha256:0000000000000000000000000000000000000000000000000000000000000004"
+weight = 1
+roles  = ["fast", "embed"]
