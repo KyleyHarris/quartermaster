@@ -411,3 +411,73 @@ func TestRunningTimeCountsBeforeTheRequestEnds(t *testing.T) {
 		t.Errorf("of 20 turns on the free slot, other got %d and holder %d: holder already has a slot running", got["other"], got["holder"])
 	}
 }
+
+// A stop ends every waiting request at once with ErrStopping, paused or not, refuses every later
+// one, and leaves running requests their slots: waiting on would end only when the process does.
+func TestStopEndsWaitingAndKeepsRunning(t *testing.T) {
+	r := newRig(t, 1)
+	r.enqueue("a", 1)
+	running := r.take()
+	r.s.SetPaused(true)
+	ends := make(chan error, 2)
+	for _, c := range []string{"b", "c"} {
+		before := r.seen(c)
+		go func() {
+			_, err := r.s.Acquire(context.Background(), "m", c, 1)
+			ends <- err
+		}()
+		r.until(func() bool { return r.seen(c) == before+1 }, c+" to wait")
+	}
+	r.s.Stop()
+	r.s.Stop() // a second stop changes nothing
+	for range 2 {
+		select {
+		case err := <-ends:
+			if err != ErrStopping {
+				t.Errorf("a waiting request ended with %v, want ErrStopping", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("a waiting request was not ended by the stop")
+		}
+	}
+	if r.seen("b")+r.seen("c") != 0 {
+		t.Error("ended requests are still in the queue")
+	}
+	if _, err := r.s.Acquire(context.Background(), "m", "d", 1); err != ErrStopping {
+		t.Errorf("a request after the stop got %v, want ErrStopping", err)
+	}
+	// The running request still holds its slot and gives it back normally; nothing starts after.
+	if st := r.s.Status()["m"]; st.Running != 1 {
+		t.Errorf("running = %d after the stop, want 1", st.Running)
+	}
+	r.s.SetPaused(false)
+	running.release()
+	if st := r.s.Status()["m"]; st.Running != 0 {
+		t.Errorf("running = %d after release, want 0", st.Running)
+	}
+	r.none("the scheduler is stopping")
+}
+
+// A slot freed straight after a stop goes to nobody, even to a request that was waiting for it
+// and has not yet woken to the stop: no work may start once the gateway is stopping.
+func TestASlotFreedAfterTheStopStartsNothing(t *testing.T) {
+	for range 50 {
+		r := newRig(t, 1)
+		r.enqueue("a", 1)
+		running := r.take()
+		got := make(chan error, 1)
+		go func() {
+			release, err := r.s.Acquire(context.Background(), "m", "b", 1)
+			if err == nil {
+				release()
+			}
+			got <- err
+		}()
+		r.until(func() bool { return r.seen("b") == 1 }, "b to wait")
+		r.s.Stop()
+		running.release()
+		if err := <-got; err != ErrStopping {
+			t.Fatalf("the waiting request got %v after the stop, want ErrStopping", err)
+		}
+	}
+}

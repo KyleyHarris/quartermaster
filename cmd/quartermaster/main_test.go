@@ -5,11 +5,18 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -185,5 +192,170 @@ func TestServeRefusesToStart(t *testing.T) {
 		if code != c.code || !strings.Contains(stderr, c.want) || strings.Contains(stderr, "listening") {
 			t.Errorf("%s: exit %d, stderr %q; want %d and %q", c.name, code, stderr, c.code, c.want)
 		}
+	}
+}
+
+// syncBuffer is a buffer two goroutines may share: serve writes it while the test reads it.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// A stop through serve, as the process gets it (D-018): the waiting request is refused at once
+// with 503 stopping; a client that leaves during the grace time is logged as leaving; the request
+// still running when the time is up is cut off and logged as that before serve returns, so the
+// process never exits with a request unrecorded.
+func TestServeStopsAndLogsEveryRequest(t *testing.T) {
+	oldSignals, oldGrace := stopSignals, stopGrace
+	t.Cleanup(func() { stopSignals, stopGrace = oldSignals, oldGrace })
+	signals := make(chan chan<- os.Signal, 1)
+	stopSignals = func(c chan<- os.Signal) { signals <- c }
+	// Long enough that the client leaving below is seen to leave well before the cut-off, even on
+	// a slow machine; the test waits for that rather than for a fixed time.
+	stopGrace = 3 * time.Second
+
+	// A backend that holds every request until its client goes away, and says which arrived.
+	arrived := make(chan string, 4)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Messages []struct{ Content string } }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		arrived <- body.Messages[0].Content
+		<-r.Context().Done()
+	}))
+	t.Cleanup(backend.Close)
+
+	key, hash, err := keys.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "manifest.toml")
+	manifest := fmt.Sprintf(`[backends.local]
+kind = "openai"
+url  = "%s/v1"
+
+[models.big]
+backend = "local"
+id      = "big-model"
+slots   = 2
+
+[roles.general]
+model = "big"
+
+[clients.app-a]
+key    = "%s"
+weight = 1
+roles  = ["general"]
+`, backend.URL, hash)
+	if err := os.WriteFile(path, []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr syncBuffer
+	exit := make(chan int, 1)
+	go func() { exit <- run([]string{"serve", "-manifest", path, "-listen", "127.0.0.1:0"}, &stdout, &stderr) }()
+	var stop chan<- os.Signal
+	select {
+	case stop = <-signals:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("serve did not start: %s", stderr.String())
+	}
+	addr := regexp.MustCompile(`listening on (\S+)`).FindStringSubmatch(stderr.String())
+	if addr == nil {
+		t.Fatalf("no address in %q", stderr.String())
+	}
+	type answer struct {
+		status int
+		err    error
+	}
+	ask := func(ctx context.Context, text string) <-chan answer {
+		got := make(chan answer, 1)
+		go func() {
+			body := `{"model":"general","messages":[{"role":"user","content":"` + text + `"}]}`
+			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr[1]+"/v1/chat/completions", strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+key)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				got <- answer{0, err}
+				return
+			}
+			_, err = io.ReadAll(resp.Body)
+			resp.Body.Close()
+			got <- answer{resp.StatusCode, err}
+		}()
+		return got
+	}
+	next := func(what string) string {
+		select {
+		case a := <-arrived:
+			return a
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for %s", what)
+			return ""
+		}
+	}
+	// Both slots taken, one by a client that will leave, then one request waiting.
+	cut := ask(context.Background(), "cut")
+	leaving, leave := context.WithCancel(context.Background())
+	defer leave()
+	left := ask(leaving, "leaves")
+	next("the first request")
+	next("the second request")
+	waiting := ask(context.Background(), "waits")
+	time.Sleep(200 * time.Millisecond) // time to join the queue; the log below shows if it did not
+
+	stop <- os.Interrupt
+	select {
+	case a := <-waiting:
+		if a.status != http.StatusServiceUnavailable {
+			t.Errorf("the waiting request got %d %v, want 503 at once", a.status, a.err)
+		}
+	case <-time.After(time.Second):
+		t.Error("the waiting request was not answered at once, well inside the grace time")
+	}
+	// The client leaves during the grace time, and its line is written before the cut-off.
+	leave()
+	<-left
+	deadline := time.Now().Add(stopGrace / 2)
+	for !strings.Contains(stdout.String(), `"outcome":"client_left"`) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the client that left was not logged before the cut-off:\n%s", stdout.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case code := <-exit:
+		if code != 0 {
+			t.Errorf("serve exited %d", code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("serve did not return after the stop")
+	}
+	if a := <-cut; a.err == nil {
+		t.Errorf("the running request got %d, want its connection cut", a.status)
+	}
+	// Every log line was written before serve returned: read now, with nothing still writing.
+	outcomes := map[string]int{}
+	for _, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
+		var e struct{ Outcome string }
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		outcomes[e.Outcome]++
+	}
+	want := map[string]int{"stopped_waiting": 1, "client_left": 1, "cut_off_by_stop": 1}
+	if fmt.Sprint(outcomes) != fmt.Sprint(want) {
+		t.Errorf("log outcomes %v, want %v\n%s", outcomes, want, stderr.String())
 	}
 }

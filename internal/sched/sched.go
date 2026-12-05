@@ -9,10 +9,15 @@ package sched
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"sync"
 	"time"
 )
+
+// ErrStopping is what a request waiting for a slot, or asking for one, gets once the gateway is
+// stopping: no new work starts, so waiting on would end only when the process does.
+var ErrStopping = errors.New("sched: the gateway is stopping")
 
 // Scheduler shares the slots of every pool. One exists for a running gateway.
 type Scheduler struct {
@@ -20,6 +25,10 @@ type Scheduler struct {
 	now    func() time.Time
 	pools  map[string]*pool
 	paused bool
+	// stopped is closed by Stop, which wakes every waiting request at once. stopping is the same
+	// fact, read under the lock.
+	stopped  chan struct{}
+	stopping bool
 	// seq orders tickets by arrival, to settle ties the same way every time.
 	seq uint64
 }
@@ -65,7 +74,7 @@ func New(slots map[string]int) *Scheduler {
 
 // newAt is New with the clock supplied, so the tests can decide what time it is.
 func newAt(slots map[string]int, now func() time.Time) *Scheduler {
-	s := &Scheduler{now: now, pools: map[string]*pool{}}
+	s := &Scheduler{now: now, pools: map[string]*pool{}, stopped: make(chan struct{})}
 	for name, n := range slots {
 		s.pools[name] = &pool{slots: n, accounts: map[string]*account{}}
 	}
@@ -112,6 +121,15 @@ func (s *Scheduler) Acquire(ctx context.Context, poolName, client string, weight
 
 	select {
 	case <-t.ready:
+	case <-s.stopped:
+		s.mu.Lock()
+		if !t.granted {
+			a.drop(t)
+			s.mu.Unlock()
+			return nil, ErrStopping
+		}
+		// It was given a slot before the stop: it runs, like any request already running.
+		s.mu.Unlock()
 	case <-ctx.Done():
 		s.mu.Lock()
 		if !t.granted {
@@ -148,8 +166,8 @@ func (s *Scheduler) release(p *pool, a *account, t *ticket) {
 // usable: a request arrived, one finished, or the pause ended.
 func (s *Scheduler) dispatch(p *pool) {
 	// While paused no new work starts. Waiting requests stay where they are and running ones
-	// finish; that is all the pause switch does.
-	for !s.paused && p.running < p.slots {
+	// finish; that is all the pause switch does. Once stopping, nothing new starts either.
+	for !s.paused && !s.stopping && p.running < p.slots {
 		a := p.next(s.now())
 		if a == nil {
 			return
@@ -233,6 +251,19 @@ func (s *Scheduler) SetPaused(paused bool) {
 			s.dispatch(p)
 		}
 	}
+}
+
+// Stop ends the scheduler's work: every waiting request gets ErrStopping at once, and so does
+// every later one. Requests already running keep their slots until they finish. Calling it again
+// does nothing.
+func (s *Scheduler) Stop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopping {
+		return
+	}
+	s.stopping = true
+	close(s.stopped)
 }
 
 // Paused reports whether the pause switch is on.

@@ -135,6 +135,7 @@ type options struct {
 
 // The test manifest: two models, a grade, a role through the grade, a role naming a model, and
 // three clients at weights 6, 3 and 1. app-a may use general and ocr; app-b and app-c general.
+// app-b may have 1 MiB waiting; the others have the default.
 const testManifest = `
 [backends.local]
 kind = "openai"
@@ -172,9 +173,10 @@ weight = 6
 roles  = ["general", "ocr"]
 
 [clients.app-b]
-key    = "%s"
-weight = 3
-roles  = ["general"]
+key        = "%s"
+weight     = 3
+roles      = ["general"]
+waiting_mb = 1
 
 [clients.app-c]
 key    = "%s"
@@ -979,4 +981,217 @@ func TestKeyAndConnectionHeadersStopAtTheGateway(t *testing.T) {
 	if got.Get("X-Trace") != "t-2" {
 		t.Errorf("an ordinary header was not passed on: %v", got)
 	}
+}
+
+// sized is a request for the general role whose body is about n bytes.
+func sized(n int) string {
+	return `{"model":"general","pad":"` + strings.Repeat("x", n) + `"}`
+}
+
+// A client may have only so many bytes waiting (D-018). Past its limit it is refused with 429
+// queue_full, while other clients still queue; a single request larger than the limit is
+// admitted when the client has nothing waiting; and bytes that have run are free again.
+func TestAClientOverItsWaitingLimitIsRefused(t *testing.T) {
+	g := newGate()
+	h := setup(t, options{bigSlots: 1, handle: g.handle})
+	g.endWith(t)
+	statuses := make(chan int, 10)
+	ask := func(client, body string) {
+		go func() {
+			status, _ := h.as(client, "/v1/chat/completions", body)
+			statuses <- status
+		}()
+	}
+	// app-a holds the one slot.
+	ask("app-a", chat)
+	<-g.arrived
+	// app-b, limit 1 MiB: 400 KB and 400 KB wait; a third 400 KB would make 1.2 MB.
+	ask("app-b", sized(400<<10))
+	waitFor(t, "app-b's first to wait", func() bool { return h.waiting("big", "app-b") == 1 })
+	ask("app-b", sized(400<<10))
+	waitFor(t, "app-b's second to wait", func() bool { return h.waiting("big", "app-b") == 2 })
+	// Sent with a deadline: a gateway with no limit would queue it, and the test would wait on it.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	resp := h.send(ctx, http.MethodPost, "/v1/chat/completions", "Bearer "+h.key["app-b"], sized(400<<10))
+	over, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests || !strings.Contains(string(over), "queue_full") {
+		t.Fatalf("app-b over its limit: got %d %s, want 429 queue_full", resp.StatusCode, over)
+	}
+	if got := resp.Header.Get("Retry-After"); got != "10" {
+		t.Errorf("429 Retry-After %q, want 10", got)
+	}
+	// Another client is not held back by app-b's limit.
+	ask("app-c", sized(400<<10))
+	waitFor(t, "app-c to wait", func() bool { return h.waiting("big", "app-c") == 1 })
+	// Let everything run: app-a, then each of the three that waited as it reaches the backend.
+	g.let()
+	for range 3 {
+		within(t, g.arrived, "a waiting request to reach the backend")
+		g.let()
+	}
+	for range 4 {
+		if s := within(t, statuses, "a queued request's answer"); s != http.StatusOK {
+			t.Errorf("a queued request got %d", s)
+		}
+	}
+	// Nothing is waiting now, so one request larger than the whole limit is admitted.
+	ask("app-a", chat)
+	within(t, g.arrived, "app-a to reach the backend")
+	ask("app-b", sized(1500<<10))
+	waitFor(t, "the large request to wait", func() bool { return h.waiting("big", "app-b") == 1 })
+	g.let()
+	within(t, g.arrived, "the large request to reach the backend")
+	g.let()
+	for range 2 {
+		if s := within(t, statuses, "an answer"); s != http.StatusOK {
+			t.Errorf("got %d", s)
+		}
+	}
+}
+
+// within receives from ch, or fails the test when nothing comes in time.
+func within[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+		var zero T
+		return zero
+	}
+}
+
+// A stop refuses every waiting request at once with 503 stopping, and every later one, while the
+// request already running finishes and is served (D-018).
+func TestStopRefusesWaitingAndFinishesRunning(t *testing.T) {
+	g := newGate()
+	h := setup(t, options{bigSlots: 1, handle: g.handle})
+	g.endWith(t)
+	running := make(chan int, 1)
+	go func() {
+		status, _ := h.as("app-a", "/v1/chat/completions", chat)
+		running <- status
+	}()
+	<-g.arrived
+	type answer struct {
+		status int
+		body   string
+	}
+	waiting := make(chan answer, 2)
+	for _, c := range []string{"app-b", "app-c"} {
+		go func() {
+			status, body := h.as(c, "/v1/chat/completions", chat)
+			waiting <- answer{status, body}
+		}()
+		waitFor(t, c+" to wait", func() bool { return h.waiting("big", c) == 1 })
+	}
+	h.gw.Stop()
+	for range 2 {
+		select {
+		case a := <-waiting:
+			if a.status != http.StatusServiceUnavailable || errorCode(t, a.body) != "stopping" {
+				t.Errorf("a waiting request got %d %s, want 503 stopping", a.status, a.body)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("a waiting request was not refused by the stop")
+		}
+	}
+	after := h.send(context.Background(), http.MethodPost, "/v1/chat/completions", "Bearer "+h.key["app-b"], chat)
+	afterBody, _ := io.ReadAll(after.Body)
+	after.Body.Close()
+	if after.StatusCode != http.StatusServiceUnavailable || errorCode(t, string(afterBody)) != "stopping" {
+		t.Errorf("a request after the stop got %d %s", after.StatusCode, afterBody)
+	}
+	if got := after.Header.Get("Retry-After"); got != "10" {
+		t.Errorf("503 Retry-After %q, want 10", got)
+	}
+	g.let()
+	if status := <-running; status != http.StatusOK {
+		t.Errorf("the running request got %d, want it served", status)
+	}
+	outcomes := map[any]int{}
+	for _, e := range h.logged(4) {
+		outcomes[e["outcome"]]++
+	}
+	if outcomes["stopped_waiting"] != 3 || outcomes["served"] != 1 {
+		t.Errorf("log outcomes %v, want three stopped_waiting and one served", outcomes)
+	}
+}
+
+// A running request whose connection the stop's shutdown ends is logged as cut off by the stop,
+// not as its client leaving: the log says who ended it.
+func TestARequestCutOffByTheStopIsLoggedAsThat(t *testing.T) {
+	g := newGate()
+	h := setup(t, options{bigSlots: 1, handle: g.handle})
+	g.endWith(t)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		resp, err := http.DefaultClient.Do(mustRequest(t, context.Background(), h.front.URL, h.key["app-a"], chat))
+		if err == nil {
+			resp.Body.Close()
+		}
+	}()
+	<-g.arrived
+	h.gw.Stop()
+	// What the server's shutdown does once its time is up: mark the cut-off, close every connection.
+	h.gw.CutOff()
+	h.front.CloseClientConnections()
+	<-done
+	if e := h.logged(1)[0]; e["outcome"] != "cut_off_by_stop" {
+		t.Errorf("log entry %v, want cut_off_by_stop", e)
+	}
+}
+
+// unsized is a reader with no known length, so the client sends its body without declaring one.
+type unsized struct{ r io.Reader }
+
+func (u unsized) Read(p []byte) (int, error) { return u.r.Read(p) }
+
+// A body sent without a declared length can use only the room its client has left in its
+// waiting limit: past that it is refused with 429 queue_full, and within it the request waits
+// counted at its real size (D-018).
+func TestABodyOfNoDeclaredLengthUsesTheRoomLeft(t *testing.T) {
+	g := newGate()
+	h := setup(t, options{bigSlots: 1, handle: g.handle})
+	g.endWith(t)
+	go h.as("app-a", "/v1/chat/completions", chat)
+	within(t, g.arrived, "app-a to hold the slot")
+	go h.as("app-b", "/v1/chat/completions", sized(600<<10))
+	waitFor(t, "app-b's first to wait", func() bool { return h.waiting("big", "app-b") == 1 })
+
+	sendUnsized := func(ctx context.Context, body string) (int, string) {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, h.front.URL+"/v1/chat/completions", unsized{strings.NewReader(body)})
+		req.Header.Set("Authorization", "Bearer "+h.key["app-b"])
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return 0, err.Error()
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	// 600 KB waits, so about 424 KB of the 1 MiB is left: a 600 KB body does not fit.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if status, body := sendUnsized(ctx, sized(600<<10)); status != http.StatusTooManyRequests || !strings.Contains(body, "queue_full") {
+		t.Errorf("an undeclared body larger than the room left: got %d %s, want 429 queue_full", status, body)
+	}
+	// A 300 KB body fits, and waits.
+	go sendUnsized(context.Background(), sized(300<<10))
+	waitFor(t, "the undeclared body to wait", func() bool { return h.waiting("big", "app-b") == 2 })
+	// It is counted at its size, not the room it was offered: 600 KB + 300 KB leaves room for
+	// 100 KB more, and not for 200 KB.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel2()
+	resp := h.send(ctx2, http.MethodPost, "/v1/chat/completions", "Bearer "+h.key["app-b"], sized(200<<10))
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Errorf("200 KB more after 900 KB waiting: got %d, want 429", resp.StatusCode)
+	}
+	go h.as("app-b", "/v1/chat/completions", sized(90<<10))
+	waitFor(t, "90 KB more to wait", func() bool { return h.waiting("big", "app-b") == 3 })
 }

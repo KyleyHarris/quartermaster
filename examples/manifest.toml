@@ -65,10 +65,13 @@ key    = "sha256:000000000000000000000000000000000000000000000000000000000000000
 weight = 6
 roles  = ["general", "ocr", "fast", "embed"]
 
+# waiting_mb is the most request data, in MiB, a client may have waiting for slots at once; past
+# it a request is refused with 429 and sent again later. 256 when left out.
 [clients.app-b]
 key    = "sha256:0000000000000000000000000000000000000000000000000000000000000003"
 weight = 3
 roles  = ["general", "fast"]
+waiting_mb = 512
 
 [clients.scripts]
 key    = "sha256:0000000000000000000000000000000000000000000000000000000000000004"

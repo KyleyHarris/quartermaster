@@ -17,6 +17,8 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/KyleyHarris/quartermaster/internal/keys"
@@ -35,7 +37,25 @@ type Gateway struct {
 	log   *slog.Logger
 	// maxBody is the largest request accepted. It is a field so the tests can lower it.
 	maxBody int64
+	// waiting is the request bytes each client has waiting for a slot, held to the client's
+	// waiting limit (D-018). Every waiting request is held in memory, never on disk, since its
+	// text may not be written anywhere.
+	mu      sync.Mutex
+	waiting map[string]int64
+	// cutting is set by CutOff once the stop's time is up, so a running request whose connection
+	// the shutdown then closes is logged as cut off by the stop. A client that leaves before that
+	// moment is logged as leaving, stop or no stop.
+	cutting atomic.Bool
+	// active counts requests being handled, so the process can wait for each one's log line
+	// before it exits.
+	active atomic.Int64
 }
+
+// retryAfter is the Retry-After, in seconds, sent with queue_full and stopping (D-018). The
+// OpenAI clients retry a 429 and a 503 twice by default, after the time this header gives when
+// it is at most 60 seconds, so a client of this gateway is patient for about 20 seconds: time
+// for some of its queue to run, or for a supervised gateway to be started again.
+const retryAfter = "10"
 
 // The largest request body accepted. Requests carry images as text, so the limit is generous; it
 // exists so one request cannot take the machine's memory.
@@ -65,6 +85,84 @@ func New(m *manifest.Manifest, logTo io.Writer) *Gateway {
 		}},
 		log:     slog.New(slog.NewJSONHandler(logTo, nil)),
 		maxBody: defaultMaxBody,
+		waiting: map[string]int64{},
+	}
+}
+
+// Stop starts the gateway's stop (D-018): every waiting request is refused at once with 503 and
+// the code "stopping", and so is every later one, so their clients know to send them again
+// rather than wait for an answer that cannot come. Running requests carry on; the server's own
+// shutdown decides how long they have.
+func (g *Gateway) Stop() {
+	g.sched.Stop()
+}
+
+// CutOff marks that the stop's time is up and the requests still running are about to have their
+// connections closed, so each is logged as cut_off_by_stop. Call it just before closing them.
+func (g *Gateway) CutOff() {
+	g.cutting.Store(true)
+}
+
+// Wait waits up to d for every request being handled to finish and write its log line, and
+// reports whether they all did. Closing a connection only starts a request's end, and a process
+// that exits at once would lose the record of it.
+func (g *Gateway) Wait(d time.Duration) bool {
+	deadline := time.Now().Add(d)
+	for g.active.Load() > 0 {
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return true
+}
+
+// claim takes room in a client's waiting limit for a request, before its body is read, so a
+// flood is refused before its bodies take memory (measured: without this, twenty 50 MB requests
+// refused for the limit still raised the gateway to 2.9 GB while they were read). A request that
+// declares its length claims that. One that does not is given the room the client has left, up
+// to the largest request, and the claim shrinks to its size once it is read. A client with
+// nothing waiting can always claim, so one request of any accepted size can wait its turn.
+// While a body of no declared length is read it holds all the room it was given, so another
+// request from the same client in that moment may be refused one it would fit beside; the error
+// is on the side of less memory, and lasts only as long as the read.
+// It returns the bytes claimed and the most that may be read, or ok false when there is no room.
+func (g *Gateway) claim(client string, declared, limit int64) (claimed, readLimit int64, ok bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	have := g.waiting[client]
+	if declared >= 0 {
+		if have > 0 && have+declared > limit {
+			return 0, 0, false
+		}
+		g.waiting[client] += declared
+		return declared, g.maxBody, true
+	}
+	room := g.maxBody
+	if have > 0 {
+		room = min(limit-have, g.maxBody)
+		if room <= 0 {
+			return 0, 0, false
+		}
+	}
+	g.waiting[client] += room
+	return room, room, true
+}
+
+// resize changes a claim to the size of the body actually read.
+func (g *Gateway) resize(client string, from, to int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.waiting[client] += to - from
+}
+
+// leave takes a request's bytes off its client's waiting count, once it has a slot or has
+// stopped waiting.
+func (g *Gateway) leave(client string, size int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.waiting[client] -= size; g.waiting[client] <= 0 {
+		delete(g.waiting, client)
 	}
 }
 
@@ -161,6 +259,9 @@ func (g *Gateway) record(r *http.Request, e entry) {
 
 // serve handles a request for a model: every POST under /v1/.
 func (g *Gateway) serve(w http.ResponseWriter, r *http.Request) {
+	// Counted until the log line is written: this defer runs last.
+	g.active.Add(1)
+	defer g.active.Add(-1)
 	e := entry{outcome: "refused"}
 	defer func() { g.record(r, e) }()
 	refuse := func(status int, kind, code, message string) {
@@ -177,11 +278,42 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request) {
 	e.client = client
 	c := g.m.Clients[client]
 
+	if r.ContentLength > g.maxBody {
+		refuse(http.StatusRequestEntityTooLarge, "invalid_request_error", "request_too_large", "the request is larger than this gateway accepts")
+		return
+	}
+	// A client may hold only so many bytes waiting (D-018); room is claimed before the body is
+	// read. Past its limit the client is told to send the request again later, with a
+	// Retry-After the OpenAI clients wait for. The body is read to nothing first, so the
+	// client hears the answer instead of losing its connection part way through sending.
+	queueFull := func() {
+		w.Header().Set("Retry-After", retryAfter)
+		refuse(http.StatusTooManyRequests, "rate_limit_error", "queue_full",
+			"this client already has as much waiting as it may; send the request again once some has run")
+	}
+	claimed, readLimit, ok := g.claim(client, r.ContentLength, c.WaitingLimit)
+	if !ok {
+		_, _ = io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, g.maxBody))
+		queueFull()
+		return
+	}
+	holding := true
+	defer func() {
+		if holding {
+			g.leave(client, claimed)
+		}
+	}()
+
 	// The whole body is read before anything else: the role is inside it, and the request is
 	// sent on with the role replaced by the model, so it cannot be streamed through unread.
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, g.maxBody))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, readLimit))
 	if err != nil {
 		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) && readLimit < g.maxBody {
+			// A body of no declared length that outgrew the room its client had left.
+			queueFull()
+			return
+		}
 		if errors.As(err, &tooBig) {
 			refuse(http.StatusRequestEntityTooLarge, "invalid_request_error", "request_too_large", "the request is larger than this gateway accepts")
 			return
@@ -189,6 +321,10 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request) {
 		// The client went away or sent a broken body; there is nobody to answer.
 		refuse(http.StatusBadRequest, "invalid_request_error", "bad_request", "the request body could not be read")
 		return
+	}
+	if r.ContentLength < 0 {
+		g.resize(client, claimed, int64(len(body)))
+		claimed = int64(len(body))
 	}
 	// Each field is kept as the bytes it arrived in, so nothing the gateway does not touch can be
 	// changed by passing through it: numbers are never rounded through floating point, and text
@@ -233,10 +369,20 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 4. Wait or run. The wait ends when a slot is free or the client gives up.
+	// 4. Wait or run. The wait ends when a slot is free, the client gives up or the gateway
+	// stops. Either way the request is no longer waiting, and its claim is given back.
 	waitFrom := time.Now()
 	release, err := g.sched.Acquire(r.Context(), rl.Pool, client, c.Weight)
+	g.leave(client, claimed)
+	holding = false
 	e.wait = time.Since(waitFrom)
+	if errors.Is(err, sched.ErrStopping) {
+		e.outcome = "stopped_waiting"
+		w.Header().Set("Retry-After", retryAfter)
+		refuse(http.StatusServiceUnavailable, "api_error", "stopping",
+			"the gateway is stopping; send the request again once it is back")
+		return
+	}
 	if err != nil {
 		// The client went away while waiting. Nothing can be sent to it; the log says what happened.
 		e.outcome = "gave_up_waiting"
@@ -255,6 +401,9 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 		e.outcome = "served"
+	case r.Context().Err() != nil && g.cutting.Load():
+		// The gateway is going away and its shutdown ended the request's connection.
+		e.outcome = "cut_off_by_stop"
 	case r.Context().Err() != nil:
 		e.outcome = "client_left"
 	case status == 0:

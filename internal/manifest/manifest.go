@@ -68,6 +68,10 @@ type Role struct {
 type Client struct {
 	KeyHash string
 	Weight  int
+	// WaitingLimit is the most request bytes the client may have waiting for slots at once
+	// (D-018). A request that would take it over is refused, unless the client has nothing
+	// waiting, so a single request of any accepted size can always wait its turn.
+	WaitingLimit int64
 	// Roles is the set of roles the client may ask for.
 	Roles map[string]bool
 }
@@ -113,11 +117,23 @@ type fileRole struct {
 }
 
 type fileClient struct {
-	Key    string   `toml:"key"`
-	Weight *int     `toml:"weight"`
-	Roles  []string `toml:"roles"`
-	Cloud  *bool    `toml:"cloud"`
+	Key       string   `toml:"key"`
+	Weight    *int     `toml:"weight"`
+	Roles     []string `toml:"roles"`
+	Cloud     *bool    `toml:"cloud"`
+	WaitingMB *int     `toml:"waiting_mb"`
 }
+
+// DefaultWaitingMB is a client's waiting limit when the manifest gives none (D-018). Measured,
+// a waiting request costs the gateway about three times its size in memory at its peak, so this
+// holds one client's flood to under a gigabyte while leaving room for thousands of text requests
+// or a batch of a hundred and more images.
+const DefaultWaitingMB = 256
+
+// MaxWaitingMB is the largest waiting_mb accepted: a terabyte, beyond any one machine's memory,
+// so no real limit is refused, and far below the size at which the limit in bytes would overflow
+// and silently become one request at a time.
+const MaxWaitingMB = 1 << 20
 
 type fileAdmin struct {
 	Key string `toml:"key"`
@@ -372,6 +388,14 @@ func Parse(text string) (*Manifest, error) {
 		if c.Cloud != nil && *c.Cloud {
 			bad("%s: cloud = true is not supported by this version", where)
 		}
+		waitingMB := DefaultWaitingMB
+		if c.WaitingMB != nil {
+			if *c.WaitingMB < 1 || *c.WaitingMB > MaxWaitingMB {
+				bad("%s: waiting_mb must be from 1 to %d, got %d", where, MaxWaitingMB, *c.WaitingMB)
+			} else {
+				waitingMB = *c.WaitingMB
+			}
+		}
 		roles := map[string]bool{}
 		if len(c.Roles) == 0 {
 			bad("%s: roles is missing or empty", where)
@@ -387,7 +411,7 @@ func Parse(text string) (*Manifest, error) {
 			}
 			roles[r] = true
 		}
-		m.Clients[n] = Client{KeyHash: c.Key, Weight: weight, Roles: roles}
+		m.Clients[n] = Client{KeyHash: c.Key, Weight: weight, Roles: roles, WaitingLimit: int64(waitingMB) << 20}
 	}
 
 	if len(problems) > 0 {

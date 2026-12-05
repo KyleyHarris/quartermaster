@@ -103,6 +103,18 @@ func check(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// stopSignals registers the channel that tells serve to stop. A test replaces it to stop the
+// gateway without sending a signal to its own process.
+var stopSignals = func(c chan<- os.Signal) { signal.Notify(c, os.Interrupt, syscall.SIGTERM) }
+
+// stopGrace is how long running requests have to finish once a stop begins, and lastLines how
+// long, after that, the requests cut off have to write their log lines. Variables so a test
+// need not wait the full time.
+var (
+	stopGrace = 20 * time.Second
+	lastLines = 2 * time.Second
+)
+
 func serve(args []string, stdout, stderr io.Writer) int {
 	var listen *string
 	m, code := load("serve", args, stderr, func(fs *flag.FlagSet) {
@@ -125,8 +137,9 @@ func serve(args []string, stdout, stderr io.Writer) int {
 	}
 	// The request log goes to standard output, one JSON line a request. Whatever runs the gateway
 	// decides where that is kept.
+	gw := gateway.New(m, stdout)
 	srv := &http.Server{
-		Handler: gateway.New(m, stdout).Handler(),
+		Handler: gw.Handler(),
 		// A client that connects and sends nothing is dropped. There is no limit on the answer:
 		// a request waits and runs for as long as it takes.
 		ReadHeaderTimeout: 10 * time.Second,
@@ -136,19 +149,26 @@ func serve(args []string, stdout, stderr io.Writer) int {
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ln) }()
 	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	stopSignals(stop)
 	select {
 	case err := <-done:
 		fmt.Fprintf(stderr, "quartermaster: %v\n", err)
 		return 1
 	case <-stop:
 	}
-	// Asked to stop: take no new requests and give running ones a short time to finish. Requests
-	// still waiting or running after that are cut off, since the process is going away.
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	// Asked to stop: waiting requests are refused at once, since nothing new will start (D-018),
+	// and running ones are given a short time to finish. Requests still running after that are
+	// cut off, since the process is going away, and each is given a moment to write its log
+	// line: closing a connection only starts a request's end.
+	gw.Stop()
+	ctx, cancel := context.WithTimeout(context.Background(), stopGrace)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		gw.CutOff()
 		_ = srv.Close()
+	}
+	if !gw.Wait(lastLines) {
+		fmt.Fprintln(stderr, "quartermaster: some requests ended without a log line")
 	}
 	fmt.Fprintln(stderr, "quartermaster: stopped")
 	return 0

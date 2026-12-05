@@ -351,8 +351,8 @@ added here as they are agreed.
 
 ## D-017 The rest of the local gateway's surface
 
-**Status:** Proposed, 2026-12-05: made while building, not yet agreed. Each stands as built until
-it is agreed or changed.
+**Status:** Decided, 2026-12-05. Made while building and proposed; then decided on the evidence
+of the tests that hold each item.
 
 - **A setting the manifest reader does not know is an error,** never skipped. The manifest is
   edited by hand and decides who may use what, so a misspelt setting silently ignored would leave
@@ -384,3 +384,57 @@ it is agreed or changed.
   exists so one request cannot take the machine's memory.
 - **Stopping gives running requests 20 seconds to finish,** then ends them, since the process is
   going away.
+
+## D-018 A limit on what a client holds waiting, and a stop that ends waiting at once
+
+**Status:** Decided, 2026-12-05, by experiment: the real gateway in front of a backend that held
+every request, flooded and stopped, its memory and its clients' answers measured.
+
+**What was measured, before the change:**
+
+- A waiting request cost the gateway about three times its size in memory at its peak: nine
+  50 MB requests waiting raised it to 1.6 GB, and nothing limited how many could wait.
+- A stop while paused took the full 20 seconds whenever anything waited, and every waiting
+  client got a dropped connection with no answer, logged as if it had given up. Not paused, the
+  waiting ones met the same end after 20 seconds.
+
+**Decided:**
+
+- **Each client may hold only so many request bytes waiting,** `waiting_mb` in its manifest
+  entry, 256 by default, from 1 to 1048576. A request that would take it over is refused with
+  429 and the code `queue_full`. A client with nothing
+  waiting is always admitted, so one request of any accepted size can wait its turn.
+- **The room is claimed before the body is read,** from the length the request declares; a body
+  of no declared length is given the room left and counted at its real size once read. A refused
+  body is read to nothing, so the client hears the 429. Measured after: twenty 50 MB requests
+  from one client held the gateway to 0.73 GB (2.9 GB when the limit was checked after reading),
+  and a batch of two hundred 1.5 MB images to 0.69 GB, 171 waiting and 29 told to send again.
+  Two thousand 4 KB text requests waiting cost 90 MB, well inside the default.
+- **A stop ends every waiting request at once** with 503 and the code `stopping`, and refuses
+  every later one, so their clients send them again rather than wait for an answer that cannot
+  come. Running requests keep their 20 seconds. Measured after: a stop while paused with five
+  waiting ends at once, each client answered 503. The log tells the cases apart:
+  `stopped_waiting`; `cut_off_by_stop` for a running request whose connection was closed when
+  the 20 seconds ran out; `client_left` for one whose client left before that. The process
+  waits up to 2 seconds after closing the connections, so each cut-off request writes its line
+  before it exits: without the wait the real binary wrote none.
+- **Both refusals carry `Retry-After: 10`.** The OpenAI clients for Python and Node retry a 429
+  and any status from 500 up, twice by default, at about half a second and then one second;
+  they wait for a `Retry-After` instead when one is given, up to 60 seconds for Node and 120 for
+  Python. Without the header a client gives up after about a second and a half, less than a
+  full queue or a restart takes; with it, after about 20 seconds. That a restart under the
+  machine's supervisor fits in that time is not yet measured: it is checked when the gateway is
+  installed (D-011).
+
+- **Considered: no limit.** Lost because the measured cost grows without bound with the queue,
+  on a machine whose memory the models need.
+- **Considered: one limit for the whole gateway.** Lost because one client's flood would then
+  refuse every other client's work, the lockout weighted shares exist to rule out (D-003).
+- **Considered: a limit on the number of requests.** Lost because the cost is in bytes: a count
+  that held a batch of images in check would refuse thousands of small text requests that cost
+  little.
+- **Considered: keeping waiting requests on disk.** Lost because request text is written nowhere
+  (the log holds none, D-013 keeps none for the cloud), and a queue on disk would be a copy of it.
+- **Considered: letting waiting requests wait out the stop.** Lost because nothing new starts
+  during a stop, so they could only be dropped at its end, with no answer to tell a stop from a
+  failure.

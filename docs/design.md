@@ -164,7 +164,7 @@ The local gateway: everything above except three things. The cloud parts are not
 manifest that names them is refused until they are. A request cannot yet lower its own weight
 (question 9): every request runs at its client's weight. Non-model backends (question 6) are not
 built: a backend is an OpenAI-style model server. The choices below that D-016 does not record
-are proposed in D-017.
+are recorded in D-017.
 
 | Route | Key | What it does |
 |---|---|---|
@@ -177,7 +177,9 @@ are proposed in D-017.
 - **Refusals** use the shape an OpenAI-style client already reads, `{"error": {"message",
   "type", "code"}}`, with codes `missing_key` and `unknown_key` (401), `role_not_allowed` (403,
   the same for a role that does not exist), `bad_request` (400), `request_too_large` (413, over
-  64 MiB), `backend_unreachable` (502) and `not_admin` (401 on the administration routes).
+  64 MiB), `queue_full` (429, the client's waiting limit reached, D-018), `stopping` (503, the
+  gateway is stopping, D-018), `backend_unreachable` (502) and `not_admin` (401 on the
+  administration routes). `queue_full` and `stopping` carry `Retry-After: 10`.
 - **What the backend gets:** the request with the role replaced by the model's id at the backend,
   the defaults only where the request left a field out, and every other field's value as it was
   sent. The JSON around the values is written again: fields in name order, the whitespace
@@ -188,7 +190,8 @@ are proposed in D-017.
   backend's own `model` field and redirects included. An answer the backend breaks off part way
   reaches the client broken, never as an answer that looks whole.
 - **The log** is one JSON line for each request, on standard output: `outcome` (`served`,
-  `refused`, `gave_up_waiting`, `client_left`, `backend_unreachable` or `backend_broke_off`),
+  `refused`, `gave_up_waiting`, `client_left`, `stopped_waiting`, `cut_off_by_stop`,
+  `backend_unreachable` or `backend_broke_off`),
   `status`, `path`, `client`, `role`, `backend`, `model`, `wait_ms`, `run_ms`, and
   `prompt_tokens` and `completion_tokens` when the answer reported them (D-016). The role and
   the path are written only once the client is known to be allowed the role, so the log holds
@@ -197,7 +200,12 @@ are proposed in D-017.
 - **The manifest** is read once, at start. A setting the reader does not know is an error, and
   so is a default that cannot be sent as JSON (TOML allows `nan` and `inf`) and two backends at
   one address.
-- **Stopping** takes no new requests and gives running ones 20 seconds to finish.
+- **Waiting** is limited for each client by the bytes it holds waiting, `waiting_mb` in its
+  manifest entry, 256 by default, claimed before a request's body is read (D-018). Waiting
+  requests are held in memory only.
+- **Stopping** refuses every waiting request at once with `stopping`, and every later one, and
+  gives running ones 20 seconds to finish. Those still running then are cut off, and the
+  process waits up to 2 seconds more for their log lines before it exits (D-018).
 
 ## What it does not do
 

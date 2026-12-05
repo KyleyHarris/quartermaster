@@ -59,6 +59,7 @@ cloud  = false
 key    = ` + h3 + `
 weight = 1
 roles  = ["fast"]
+waiting_mb = 8
 `
 
 // The example shipped with the repository must be one the program accepts: an example that fails
@@ -114,6 +115,13 @@ func TestGoodManifest(t *testing.T) {
 	}
 	if m.AdminKey == "" {
 		t.Error("admin key was not read")
+	}
+	// A client's waiting limit is the one it states, or the default.
+	if got := m.Clients["app-b"].WaitingLimit; got != 8<<20 {
+		t.Errorf("app-b waiting limit %d, want 8 MiB", got)
+	}
+	if got := m.Clients["app-a"].WaitingLimit; got != DefaultWaitingMB<<20 {
+		t.Errorf("app-a waiting limit %d, want the default", got)
 	}
 }
 
@@ -205,6 +213,9 @@ func TestRefusals(t *testing.T) {
 		{"client with no weight", "weight = 6\n", "", "clients.app-a: weight is missing"},
 		{"client with weight zero", "weight = 6", "weight = 0", "weight must be at least 1"},
 		{"client with a negative weight", "weight = 6", "weight = -1", "weight must be at least 1"},
+		{"client with a waiting limit of zero", "waiting_mb = 8", "waiting_mb = 0", "clients.app-b: waiting_mb must be from 1 to 1048576, got 0"},
+		{"client with a waiting limit too large", "waiting_mb = 8", "waiting_mb = 1048577", "clients.app-b: waiting_mb must be from 1 to 1048576, got 1048577"},
+		{"client with a waiting limit that would overflow", "waiting_mb = 8", "waiting_mb = 9007199254740992", "clients.app-b: waiting_mb must be from 1 to 1048576, got 9007199254740992"},
 		{"client with no roles", `roles  = ["fast"]`, `roles  = []`, "clients.app-b: roles is missing or empty"},
 		{"client naming an undefined role", `roles  = ["fast"]`, `roles  = ["fast", "photo"]`, `role "photo" is not defined`},
 		{"client asking for a cloud level", `roles  = ["fast"]`, `roles  = ["fast", "cloud-standard"]`, "asks for a cloud level, which is not supported"},
