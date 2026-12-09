@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#
+# down for this repository: stops the gateway that up started in this checkout, by the process id
+# engineroom's stack helper recorded, and nothing else. Requests still running are given a short
+# time to finish (the gateway's own stop). With nothing started here it does nothing.
+
+# The helper's path is engineroom's to give, so shellcheck cannot follow it; it defines stop.
+# shellcheck source=/dev/null
+. "$(engineroom stack-lib)"
+
+stop gateway

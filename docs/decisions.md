@@ -279,3 +279,231 @@ answer as data.
   take its input and keep no record as above; and whether its streamed output carries through as a
   streamed answer.
 
+
+## D-014 Quality is measured by a program in this repository that is a client of the gateway
+
+**Status:** Decided, 2026-12-05.
+
+Whether a model gives answers of the quality its role or grade (D-015) is meant for is measured by
+an evaluation program kept in this repository. It sends a fixed set of cases to the gateway as an
+ordinary client, with its own key and weight, and scores the answers that come back.
+
+- **A client, never part of the gateway.** Scoring an answer means reading it, which the gateway
+  never does (D-001). As a client, the program also tests the whole path a real request takes,
+  the role's and grade's defaults included.
+- **Tested with invented content only.** The repository holds the program and example cases made
+  up for it (D-007). A real set of cases, built from a setup's own work, and the reports of its
+  runs belong to that setup, outside this repository, like its manifest (D-011).
+- How the cases are scored is open (design, question 14).
+- **Considered: a separate tool outside this repository.** Lost because the program and the
+  manifest shape it reads change together, and keeping them in one place lets each change be
+  tested against the other.
+
+## D-015 Local grades, defined in the manifest
+
+**Status:** Decided, 2026-12-05.
+
+A setup may run several local models of different strength, and one model at different settings
+(its reasoning on or off) is a different grade of work again. The manifest names these as local
+grades: each grade is a loaded model and the settings it runs with. Every grade is defined in the
+manifest; their names and how many there are belong to its owner, and the gateway assumes none.
+
+- **A role names a grade or a model, never both.** A role that names a grade moves to a new model
+  when the grade's line changes, so changing the model behind a strength of work is one edit.
+  Defaults apply in order: the grade's, then the role's over them, then what the request set over
+  both.
+- **Clients still ask for roles** (D-002). There is no role that asks for a local grade directly,
+  since a client asking for a strength, not a task, could not later be moved to a model or service
+  suited to its task without changing it.
+- **Local grades are not cloud levels.** The cloud levels (D-005) are far stronger than the local
+  models a setup is expected to run, so a name shared by a grade and a level would mean two
+  different things. The two are separate ladders and are never compared by name. Overflow, when it
+  is built (D-010), still takes a local role to the cloud level that role names.
+- **Slots are declared on the model.** Roles and grades now reach a model without naming it, so
+  the model's slots are written once, on the model, and no longer on a role. Every model states
+  its slots: a model without them is a manifest error, not one request at a time, since the
+  number is what the model's entry is for and a guess would leave it running with a value nobody
+  chose.
+- **Considered: one scale shared by local grades and cloud levels.** Lost because the cloud levels
+  are far stronger, so the same name would promise the same quality and not deliver it.
+- **Considered: no grades, each role naming its model.** Lost because with several local models of
+  different strength, moving every role of one strength to a new model means editing each role.
+
+## D-016 Choices made while building the local gateway
+
+**Status:** Decided, 2026-12-05, for the items below. Other choices made while building are
+added here as they are agreed.
+
+- **The address is always given.** `serve` takes `-listen` with no default. The installed
+  gateway's port belongs to the machine's own setup (D-011), and a development run is given its
+  checkout's port, so a default would be a port no run should take by accident. The address must
+  name its host: one with no host answers on every network the machine has, which D-012 allows
+  only on purpose, so `-listen :PORT` is refused and the machine-only form is `127.0.0.1:PORT`.
+- **A streamed answer is logged without token counts unless the client asked for them.** The
+  model server reports counts in a stream only when the request asks (`stream_options` with
+  `include_usage`). Adding that to a request would add a chunk to the answer the client gets,
+  which some OpenAI-style clients do not expect. Shares are counted in slot time (D-003), so the
+  counts are a record, not something the gateway decides with.
+- **Considered: a default address on the machine's loopback.** Lost because the only port worth
+  defaulting to is the installed gateway's, which development runs must never take.
+- **Considered: asking for counts on every streamed request.** Lost because it changes the answer
+  the client gets, which a gateway that only passes answers through must not do.
+
+## D-017 The rest of the local gateway's surface
+
+**Status:** Decided, 2026-12-05. Made while building and proposed; then decided on the evidence
+of the tests that hold each item.
+
+- **A setting the manifest reader does not know is an error,** never skipped. The manifest is
+  edited by hand and decides who may use what, so a misspelt setting silently ignored would leave
+  the gateway running with a value nobody chose.
+- **The manifest is read once, at start.** A change takes a restart. Reading it again while
+  running would need a rule for requests already waiting under the old one, and nothing needs it
+  yet.
+- **Refusals use the OpenAI-style error shape** with a code for each kind: `missing_key`,
+  `unknown_key`, `role_not_allowed`, `bad_request`, `request_too_large`, `backend_unreachable`
+  and `not_admin`. A client already reads that shape, and the code lets it tell the refusals
+  apart.
+- **A role that does not exist is refused like one the client may not use,** so a client cannot
+  find out which roles exist beyond its own.
+- **`GET /healthz` needs no key,** so a start script can wait for the gateway without holding
+  one. It says only that the gateway is up.
+- **Administration is `POST /admin/pause`, `POST /admin/resume` and `GET /admin/status`,** each
+  needing the administration key (D-012), each answering with the state after it.
+- **The role and the path are logged only once the client is known to be allowed the role,** so
+  the log never holds text a caller typed freely, from anyone who can reach the port. An
+  authorised client's path is logged, since it says which kind of call was made.
+- **A default that cannot be sent as JSON refuses the manifest,** as does a second backend at an
+  address another already has. Each would otherwise leave the gateway running other than the
+  manifest says: a setting dropped from every request, or one model with two sets of slots.
+- **The answer passes through as the backend sent it,** its own `model` field and any redirect
+  included, and one the backend breaks off reaches the client broken. Roles are how a client
+  asks, not a secret: rewriting the model field would mean reading and changing every answer and
+  every streamed piece, which D-016's reasoning rules out.
+- **The largest request is 64 MiB.** Requests carry images as text, so the limit is generous; it
+  exists so one request cannot take the machine's memory.
+- **Stopping gives running requests 20 seconds to finish,** then ends them, since the process is
+  going away.
+
+## D-018 A limit on what a client holds waiting, and a stop that ends waiting at once
+
+**Status:** Decided, 2026-12-05, by experiment: the real gateway in front of a backend that held
+every request, flooded and stopped, its memory and its clients' answers measured.
+
+**What was measured, before the change:**
+
+- A waiting request cost the gateway about three times its size in memory at its peak: nine
+  50 MB requests waiting raised it to 1.6 GB, and nothing limited how many could wait.
+- A stop while paused took the full 20 seconds whenever anything waited, and every waiting
+  client got a dropped connection with no answer, logged as if it had given up. Not paused, the
+  waiting ones met the same end after 20 seconds.
+
+**Decided:**
+
+- **Each client may hold only so many request bytes waiting,** `waiting_mb` in its manifest
+  entry, 256 by default, from 1 to 1048576. A request that would take it over is refused with
+  429 and the code `queue_full`. A client with nothing
+  waiting is always admitted, so one request of any accepted size can wait its turn.
+- **The room is claimed before the body is read,** from the length the request declares; a body
+  of no declared length is given the room left and counted at its real size once read. A refused
+  body is read to nothing, so the client hears the 429. Measured after: twenty 50 MB requests
+  from one client held the gateway to 0.73 GB (2.9 GB when the limit was checked after reading),
+  and a batch of two hundred 1.5 MB images to 0.69 GB, 171 waiting and 29 told to send again.
+  Two thousand 4 KB text requests waiting cost 90 MB, well inside the default.
+- **A stop ends every waiting request at once** with 503 and the code `stopping`, and refuses
+  every later one, so their clients send them again rather than wait for an answer that cannot
+  come. Running requests keep their 20 seconds. Measured after: a stop while paused with five
+  waiting ends at once, each client answered 503. The log tells the cases apart:
+  `stopped_waiting`; `cut_off_by_stop` for a running request whose connection was closed when
+  the 20 seconds ran out; `client_left` for one whose client left before that. The process
+  waits up to 2 seconds after closing the connections, so each cut-off request writes its line
+  before it exits: without the wait the real binary wrote none.
+- **Both refusals carry `Retry-After: 10`.** The OpenAI clients for Python and Node retry a 429
+  and any status from 500 up, twice by default, at about half a second and then one second;
+  they wait for a `Retry-After` instead when one is given, up to 60 seconds for Node and 120 for
+  Python. Without the header a client gives up after about a second and a half, less than a
+  full queue or a restart takes; with it, after about 20 seconds. That a restart under the
+  machine's supervisor fits in that time is not yet measured: it is checked when the gateway is
+  installed (D-011).
+
+- **Considered: no limit.** Lost because the measured cost grows without bound with the queue,
+  on a machine whose memory the models need.
+- **Considered: one limit for the whole gateway.** Lost because one client's flood would then
+  refuse every other client's work, the lockout weighted shares exist to rule out (D-003).
+- **Considered: a limit on the number of requests.** Lost because the cost is in bytes: a count
+  that held a batch of images in check would refuse thousands of small text requests that cost
+  little.
+- **Considered: keeping waiting requests on disk.** Lost because request text is written nowhere
+  (the log holds none, D-013 keeps none for the cloud), and a queue on disk would be a copy of it.
+- **Considered: letting waiting requests wait out the stop.** Lost because nothing new starts
+  during a stop, so they could only be dropped at its end, with no answer to tell a stop from a
+  failure.
+
+## D-019 The request log keeps itself under a ceiling
+
+**Status:** Decided, 2026-12-07.
+
+An installed gateway runs for months, and its log, one line for each request, would otherwise grow
+for as long as it runs. Lines measured about 190 bytes each.
+
+- **`serve -log FILE` writes the log to that file and keeps it under a ceiling.** When the file
+  would pass its size, `-log-mb`, 10 MiB unless given, it is moved aside as `FILE.1`, older files
+  move up a place, and the oldest past `-log-keep`, 3 unless given, is given up. The log never
+  takes more than the size times one more than the number kept: 40 MiB by default, some two
+  hundred thousand requests. With no `-log` it goes to standard output, as before, and whatever
+  runs a development gateway keeps it as it likes.
+- **The oldest lines are the ones given up, and nothing is kept apart.** Nothing in the log is the
+  only record of something that matters: every refusal and failure is also answered to the
+  client that met it, and shares are decided from the scheduler's own state, never from the log.
+  A record kept longer than the ceiling allows is a client's to keep.
+- **A line is never split.** Each line goes whole into one file, so every file holds only whole
+  JSON lines. A line longer than the size on its own gets a file of its own.
+- **A move that fails loses no line.** The lines go on into the file already open and the move is
+  tried again at the next line: a problem moving files costs the ceiling for a while, never a
+  record.
+- **A log that cannot be opened stops the start,** before the address is taken, like a manifest
+  with problems: a gateway that could not record its requests is not run.
+- **Started again, it adds to the file there** and counts what it holds, so the ceiling holds
+  across restarts and the lines just before one are kept.
+- **A file deleted or moved away while the gateway runs is started again** at the next line, at
+  the path, and the kept files stay as they were: the lines stay where they can be read, and a
+  missing file is nothing to move.
+- **A move that cannot make its new file moves nothing.** The new file is made first, under a
+  temporary name, so running out of file descriptors at that moment leaves every kept file where
+  it was and the move is tried again at the next line.
+- **The file is readable by its owner alone,** a file already there included, so a file the
+  gateway's account cannot make its own stops the start. It names clients and roles and when they
+  used the models. Anything but a regular file (`/dev/null`, a pipe) is refused before its mode is
+  touched: it can be kept under no ceiling, and an administrator's account changing a device's
+  mode would break the device for every other account.
+- **The file belongs to one gateway.** Two on one path would each keep their own count. Opening
+  it removes any new file a stopped move left under its temporary name.
+- **The size is at most 1024 MiB,** far past any use, and a size or count given with no file is
+  refused, since it says a file was expected.
+- **Considered: the system's own log rotation.** Lost because on a machine where the gateway runs
+  as a login agent it needs the administrator's rights to set up, and a process writing to a file
+  the rotation moves keeps writing to the moved file unless it is told to open the file again,
+  which would be a signal to handle for the same result.
+- **Considered: a rotation package from elsewhere.** Lost because the whole of it is some sixty
+  lines here, and the gateway has one outside dependency, the manifest's reader.
+- **Considered: rotating by day.** Lost because the ceiling is what matters: a busy day would still
+  grow without limit.
+
+## D-020 check -json says what a manifest defines, for a machine's setup to compare
+
+**Status:** Decided, 2026-12-07.
+
+A machine's own setup keeps records the manifest has to agree with: the models its model server
+loads and how many requests each runs at once, the port it serves on, the keys it holds. To check
+them it has to read the manifest.
+
+- **`quartermaster check -manifest FILE -json` writes what the manifest defines as one JSON
+  object:** each backend's kind and address, each model's backend, id and slots, each role
+  resolved to its model (and its grade, where it has one), each client's weight, roles, waiting
+  limit in MiB and key hash, and the administration key's hash. It reads the manifest as the
+  gateway does and says nothing for a manifest with problems, which it refuses as `check` does.
+- **The hashes are in it** because they are no secret (D-012), and they are what lets a setup
+  check that the key it holds is the one the manifest names.
+- **Considered: each setup reading the TOML itself.** Lost because a second reader could read the
+  file otherwise than the gateway does (a default filled in, a role resolved), and the setup would
+  then check its records against a manifest the gateway does not serve.

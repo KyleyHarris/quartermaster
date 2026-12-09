@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+#
+# up for this repository: builds this checkout's gateway and runs it in the background on the
+# slot's port, on this machine only, recorded by engineroom's stack helper so down stops exactly
+# it and nothing else.
+#
+# The port is the slot's: ENGINEROOM_PORT_GATEWAY when engineroom sets it, else what
+# 'engineroom slot get gateway' says, which for a main clone that claimed no slot is slot 1's.
+# No port is written here (D-016): the installed gateway's port belongs to the machine's own
+# setup (D-011), and a development run that guessed could take it.
+#
+# The manifest is the developer's own, never the repository's: QUARTERMASTER_MANIFEST names it,
+# or else .engineroom/local/manifest.toml, which git ignores. It holds the hashes of keys the
+# developer made with 'quartermaster key new', and the address of their model server. It is
+# checked before the gateway starts, so a manifest with problems is reported here and not
+# hidden in the gateway's log.
+#
+# Safe to run again: a gateway this checkout already runs is left alone and nothing is rebuilt
+# (down, then up, to run a new build). The request log, one JSON line a request with no request
+# or answer text, is the gateway's log in the stack helper's state folder.
+
+# The helper's path is engineroom's to give, so shellcheck cannot follow it; it defines STATE,
+# start, listening and belongs_here.
+# shellcheck source=/dev/null
+. "$(engineroom stack-lib)"
+
+port="${ENGINEROOM_PORT_GATEWAY:-$(engineroom slot get gateway 2>/dev/null)}"
+case "${port}" in
+  "" | *[!0-9]*)
+    echo "No port for the gateway: engineroom gave none (ENGINEROOM_PORT_GATEWAY, or 'engineroom slot get gateway'). The port belongs in your engineroom settings for this project." >&2
+    exit 1
+    ;;
+esac
+manifest="${QUARTERMASTER_MANIFEST:-.engineroom/local/manifest.toml}"
+if [ ! -f "${manifest}" ]; then
+  echo "No manifest at ${manifest}. Copy examples/manifest.toml there, point its backend at your model server, and put in key lines made with 'go run ./cmd/quartermaster key new <name>'. Or name another file with QUARTERMASTER_MANIFEST." >&2
+  exit 1
+fi
+manifest="$(cd "$(dirname "${manifest}")" && pwd)/$(basename "${manifest}")"
+
+# Already running for this checkout: nothing to do. Another checkout's or program's process on
+# the port is refused by start below, never taken over.
+if listening "${port}"; then
+  holder="$(lsof -nP -t -iTCP:"${port}" -sTCP:LISTEN 2>/dev/null | head -1)"
+  if [ -n "${holder}" ] && belongs_here "${holder}"; then
+    echo "The gateway already runs here on port ${port} (pid ${holder}). Run down, then up, to run a new build."
+    exit 0
+  fi
+fi
+
+bin="${STATE}/quartermaster"
+# Built once rather than run with go run, so the recorded process is the gateway itself and
+# stopping it stops the gateway, not a wrapper that leaves it running.
+echo "+ go build -o ${bin} ./cmd/quartermaster"
+go build -o "${bin}" ./cmd/quartermaster || exit 1
+
+echo "+ quartermaster check -manifest ${manifest}"
+"${bin}" check -manifest "${manifest}" || exit 1
+
+start gateway "${port}" "http://127.0.0.1:${port}/healthz" . -- "${bin}" serve -manifest "${manifest}" -listen "127.0.0.1:${port}"
