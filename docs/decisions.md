@@ -438,3 +438,72 @@ every request, flooded and stopped, its memory and its clients' answers measured
 - **Considered: letting waiting requests wait out the stop.** Lost because nothing new starts
   during a stop, so they could only be dropped at its end, with no answer to tell a stop from a
   failure.
+
+## D-019 The request log keeps itself under a ceiling
+
+**Status:** Decided, 2026-12-07.
+
+An installed gateway runs for months, and its log, one line for each request, would otherwise grow
+for as long as it runs. Lines measured about 190 bytes each.
+
+- **`serve -log FILE` writes the log to that file and keeps it under a ceiling.** When the file
+  would pass its size, `-log-mb`, 10 MiB unless given, it is moved aside as `FILE.1`, older files
+  move up a place, and the oldest past `-log-keep`, 3 unless given, is given up. The log never
+  takes more than the size times one more than the number kept: 40 MiB by default, some two
+  hundred thousand requests. With no `-log` it goes to standard output, as before, and whatever
+  runs a development gateway keeps it as it likes.
+- **The oldest lines are the ones given up, and nothing is kept apart.** Nothing in the log is the
+  only record of something that matters: every refusal and failure is also answered to the
+  client that met it, and shares are decided from the scheduler's own state, never from the log.
+  A record kept longer than the ceiling allows is a client's to keep.
+- **A line is never split.** Each line goes whole into one file, so every file holds only whole
+  JSON lines. A line longer than the size on its own gets a file of its own.
+- **A move that fails loses no line.** The lines go on into the file already open and the move is
+  tried again at the next line: a problem moving files costs the ceiling for a while, never a
+  record.
+- **A log that cannot be opened stops the start,** before the address is taken, like a manifest
+  with problems: a gateway that could not record its requests is not run.
+- **Started again, it adds to the file there** and counts what it holds, so the ceiling holds
+  across restarts and the lines just before one are kept.
+- **A file deleted or moved away while the gateway runs is started again** at the next line, at
+  the path, and the kept files stay as they were: the lines stay where they can be read, and a
+  missing file is nothing to move.
+- **A move that cannot make its new file moves nothing.** The new file is made first, under a
+  temporary name, so running out of file descriptors at that moment leaves every kept file where
+  it was and the move is tried again at the next line.
+- **The file is readable by its owner alone,** a file already there included, so a file the
+  gateway's account cannot make its own stops the start. It names clients and roles and when they
+  used the models. Anything but a regular file (`/dev/null`, a pipe) is refused before its mode is
+  touched: it can be kept under no ceiling, and an administrator's account changing a device's
+  mode would break the device for every other account.
+- **The file belongs to one gateway.** Two on one path would each keep their own count. Opening
+  it removes any new file a stopped move left under its temporary name.
+- **The size is at most 1024 MiB,** far past any use, and a size or count given with no file is
+  refused, since it says a file was expected.
+- **Considered: the system's own log rotation.** Lost because on a machine where the gateway runs
+  as a login agent it needs the administrator's rights to set up, and a process writing to a file
+  the rotation moves keeps writing to the moved file unless it is told to open the file again,
+  which would be a signal to handle for the same result.
+- **Considered: a rotation package from elsewhere.** Lost because the whole of it is some sixty
+  lines here, and the gateway has one outside dependency, the manifest's reader.
+- **Considered: rotating by day.** Lost because the ceiling is what matters: a busy day would still
+  grow without limit.
+
+## D-020 check -json says what a manifest defines, for a machine's setup to compare
+
+**Status:** Decided, 2026-12-07.
+
+A machine's own setup keeps records the manifest has to agree with: the models its model server
+loads and how many requests each runs at once, the port it serves on, the keys it holds. To check
+them it has to read the manifest.
+
+- **`quartermaster check -manifest FILE -json` writes what the manifest defines as one JSON
+  object:** each backend's kind and address, each model's backend, id and slots, each role
+  resolved to its model (and its grade, where it has one), each client's weight, roles, waiting
+  limit in MiB and key hash, and the administration key's hash. It reads the manifest as the
+  gateway does and says nothing for a manifest with problems, which it refuses as `check` does.
+- **The hashes are in it** because they are no secret (D-012), and they are what lets a setup
+  check that the key it holds is the one the manifest names.
+- **Considered: each setup reading the TOML itself.** Lost because a second reader could read the
+  file otherwise than the gateway does (a default filled in, a role resolved), and the setup would
+  then check its records against a manifest the gateway does not serve.

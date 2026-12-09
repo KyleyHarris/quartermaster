@@ -30,14 +30,16 @@ go build -o bin/quartermaster ./cmd/quartermaster
 
 bin/quartermaster key new app-a            # a client key, shown once, and its manifest line
 bin/quartermaster key new admin            # the administration key, for pausing
-bin/quartermaster check -manifest FILE     # check a manifest and say what it defines
+bin/quartermaster check -manifest FILE     # check a manifest and say what it defines (-json for a program)
 bin/quartermaster serve -manifest FILE -listen 127.0.0.1:PORT
+bin/quartermaster serve -manifest FILE -listen 127.0.0.1:PORT -log FILE   # the log in a file, kept under 40 MiB
 ```
 
 `examples/manifest.toml` is a manifest with invented names to start from. A client then sends
 ordinary OpenAI-style requests to `http://127.0.0.1:PORT/v1/...`, with its key as the bearer
 token and a role in the `model` field. The request log, one JSON line a request with no request
-or answer text, goes to standard output.
+or answer text, goes to standard output, or with `-log FILE` to that file: it is moved aside at
+10 MiB (`-log-mb`) and three old files are kept (`-log-keep`), so it never grows past 40 MiB.
 
 ## Working on it
 

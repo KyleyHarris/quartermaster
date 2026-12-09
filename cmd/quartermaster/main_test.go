@@ -76,6 +76,57 @@ func TestCheckDescribesAValidManifest(t *testing.T) {
 	}
 }
 
+// check -json says what the manifest defines as JSON, as the gateway reads it: each role resolved
+// to its model, a client's waiting limit in MiB with its default filled in, and the hashes. Catches
+// a description that drifts from what the gateway serves, which a machine's setup would then
+// check its records against.
+func TestCheckDescribesAManifestAsJSON(t *testing.T) {
+	code, stdout, stderr := runWith("check", "-manifest", example, "-json")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	var got struct {
+		Backends map[string]struct{ Kind, URL string }
+		Models   map[string]struct {
+			Backend, ID string
+			Slots       int
+		}
+		Roles   map[string]struct{ Grade, Model string }
+		Clients map[string]struct {
+			Key       string
+			Weight    int
+			Roles     []string
+			WaitingMB int64 `json:"waiting_mb"`
+		}
+		AdminKey string `json:"admin_key"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, stdout)
+	}
+	checks := []struct {
+		what      string
+		got, want any
+	}{
+		{"backend url", got.Backends["local"].URL, "http://127.0.0.1:1234/v1"},
+		{"model id", got.Models["embedder"].ID, "embedding-model"},
+		{"model slots", got.Models["embedder"].Slots, 2},
+		{"role through a grade", got.Roles["general"], struct{ Grade, Model string }{"medium", "big"}},
+		{"role naming a model", got.Roles["ocr"], struct{ Grade, Model string }{"", "big"}},
+		{"client roles", strings.Join(got.Clients["scripts"].Roles, ","), "embed,fast"},
+		{"default waiting limit", got.Clients["app-a"].WaitingMB, int64(256)},
+		{"given waiting limit", got.Clients["app-b"].WaitingMB, int64(512)},
+		{"client weight", got.Clients["app-b"].Weight, 3},
+		{"client key hash", got.Clients["scripts"].Key, "sha256:0000000000000000000000000000000000000000000000000000000000000004"},
+		{"admin key hash", got.AdminKey, "sha256:0000000000000000000000000000000000000000000000000000000000000001"},
+		{"counts", fmt.Sprint(len(got.Backends), len(got.Models), len(got.Roles), len(got.Clients)), "1 3 4 3"},
+	}
+	for _, c := range checks {
+		if fmt.Sprint(c.got) != fmt.Sprint(c.want) {
+			t.Errorf("%s: %v, want %v", c.what, c.got, c.want)
+		}
+	}
+}
+
 // check on a manifest with problems exits 1 and names every problem; a missing file is reported,
 // not a crash.
 func TestCheckRefusesABadManifest(t *testing.T) {
@@ -151,6 +202,8 @@ func TestServeRefusesToStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer taken.Close()
+	// A log file that would be fine, for the cases refused for their limits.
+	noLog := filepath.Join(t.TempDir(), "gateway.log")
 	badManifest := filepath.Join(t.TempDir(), "bad.toml")
 	if err := os.WriteFile(badManifest, []byte("[roles.x]\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -167,6 +220,15 @@ func TestServeRefusesToStart(t *testing.T) {
 		{"an address with no port", []string{"serve", "-manifest", example, "-listen", "127.0.0.1:"}, 2, "names no port"},
 		{"a manifest with problems", []string{"serve", "-manifest", badManifest, "-listen", "127.0.0.1:0"}, 1, "manifest has"},
 		{"an address already taken", []string{"serve", "-manifest", example, "-listen", taken.Addr().String()}, 1, "address already in use"},
+		// The log's limits apply to a file only, and a file that cannot be kept stops the start
+		// (D-019): a gateway that could not record its requests is not run.
+		{"log limits with no log file", []string{"serve", "-manifest", example, "-listen", "127.0.0.1:0", "-log-mb", "5"}, 2, "need -log FILE"},
+		{"a log limit given at its default with no log file", []string{"serve", "-manifest", example, "-listen", "127.0.0.1:0", "-log-keep", "3"}, 2, "need -log FILE"},
+		{"a log limit of nothing", []string{"serve", "-manifest", example, "-listen", "127.0.0.1:0", "-log", noLog, "-log-mb", "0"}, 2, "-log-mb must be 1 to 1024"},
+		{"a log limit past the most allowed", []string{"serve", "-manifest", example, "-listen", "127.0.0.1:0", "-log", noLog, "-log-mb", "1025"}, 2, "-log-mb must be 1 to 1024"},
+		{"a log limit that would overflow", []string{"serve", "-manifest", example, "-listen", "127.0.0.1:0", "-log", noLog, "-log-mb", "9223372036854775807"}, 2, "-log-mb must be 1 to 1024"},
+		{"a negative count of old logs", []string{"serve", "-manifest", example, "-listen", "127.0.0.1:0", "-log", noLog, "-log-keep", "-1"}, 2, "-log-keep at least 0"},
+		{"a log file that cannot be opened", []string{"serve", "-manifest", example, "-listen", "127.0.0.1:0", "-log", filepath.Join(t.TempDir(), "no", "such", "gateway.log")}, 1, "the request log"},
 	}
 	for _, c := range cases {
 		// serve blocks once it is listening, so a refusal that failed to happen shows as a run
@@ -357,5 +419,76 @@ roles  = ["general"]
 	want := map[string]int{"stopped_waiting": 1, "client_left": 1, "cut_off_by_stop": 1}
 	if fmt.Sprint(outcomes) != fmt.Sprint(want) {
 		t.Errorf("log outcomes %v, want %v\n%s", outcomes, want, stderr.String())
+	}
+}
+
+// With -log, the request log goes to that file and nothing to standard output, and the file is
+// kept under its ceiling as requests arrive (D-019). Catches -log parsed but not used, the log
+// still going to standard output, or the limits not reaching the file.
+func TestServeWritesItsLogToAFileUnderItsCeiling(t *testing.T) {
+	oldSignals := stopSignals
+	t.Cleanup(func() { stopSignals = oldSignals })
+	signals := make(chan chan<- os.Signal, 1)
+	stopSignals = func(c chan<- os.Signal) { signals <- c }
+
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "gateway.log")
+	var stdout, stderr syncBuffer
+	exit := make(chan int, 1)
+	go func() {
+		exit <- run([]string{"serve", "-manifest", example, "-listen", "127.0.0.1:0",
+			"-log", logPath, "-log-mb", "1", "-log-keep", "1"}, &stdout, &stderr)
+	}()
+	var stop chan<- os.Signal
+	select {
+	case stop = <-signals:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("serve did not start: %s", stderr.String())
+	}
+	addr := regexp.MustCompile(`listening on (\S+)`).FindStringSubmatch(stderr.String())
+	if addr == nil {
+		t.Fatalf("no address in %q", stderr.String())
+	}
+	// Requests with no key are refused and each is logged, which is enough to fill the log: about
+	// two hundred bytes a line, so twelve thousand lines pass 1 MiB twice over.
+	client := &http.Client{}
+	for range 12000 {
+		resp, err := client.Post("http://"+addr[1]+"/v1/chat/completions", "application/json", strings.NewReader(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
+	stop <- os.Interrupt
+	select {
+	case code := <-exit:
+		if code != 0 {
+			t.Fatalf("serve exited %d: %s", code, stderr.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("serve did not return after the stop")
+	}
+	if stdout.String() != "" {
+		t.Errorf("standard output holds %d bytes; the log should be in the file alone", len(stdout.String()))
+	}
+	entries, _ := os.ReadDir(dir)
+	var total int64
+	for _, e := range entries {
+		info, _ := e.Info()
+		total += info.Size()
+	}
+	if len(entries) != 2 || total > 2<<20 {
+		t.Errorf("%d files of %d bytes in all; want gateway.log and gateway.log.1 within 2 MiB", len(entries), total)
+	}
+	b, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		var e struct{ Outcome string }
+		if err := json.Unmarshal([]byte(line), &e); err != nil || e.Outcome != "refused" {
+			t.Fatalf("log line %q is not a whole refused request", line)
+		}
 	}
 }

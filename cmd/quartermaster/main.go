@@ -1,12 +1,14 @@
 // quartermaster shares one machine's local models between client programs by weighted shares.
 //
-//	quartermaster serve -manifest FILE -listen HOST:PORT   run the gateway
-//	quartermaster check -manifest FILE                     check a manifest and say what it defines
+//	quartermaster serve -manifest FILE -listen HOST:PORT [-log FILE [-log-mb N] [-log-keep N]]
+//	                                                       run the gateway
+//	quartermaster check -manifest FILE [-json]             check a manifest and say what it defines
 //	quartermaster key new NAME                             make a key and print its manifest line
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -22,12 +24,13 @@ import (
 
 	"github.com/KyleyHarris/quartermaster/internal/gateway"
 	"github.com/KyleyHarris/quartermaster/internal/keys"
+	"github.com/KyleyHarris/quartermaster/internal/logfile"
 	"github.com/KyleyHarris/quartermaster/internal/manifest"
 )
 
 const usage = `usage:
-  quartermaster serve -manifest FILE -listen HOST:PORT
-  quartermaster check -manifest FILE
+  quartermaster serve -manifest FILE -listen HOST:PORT [-log FILE [-log-mb N] [-log-keep N]]
+  quartermaster check -manifest FILE [-json]
   quartermaster key new NAME
 `
 
@@ -78,9 +81,15 @@ func load(name string, args []string, stderr io.Writer, more func(*flag.FlagSet)
 }
 
 func check(args []string, stdout, stderr io.Writer) int {
-	m, code := load("check", args, stderr, nil)
+	var asJSON *bool
+	m, code := load("check", args, stderr, func(fs *flag.FlagSet) {
+		asJSON = fs.Bool("json", false, "say what the manifest defines as one JSON object, for a program to compare")
+	})
 	if m == nil {
 		return code
+	}
+	if *asJSON {
+		return describeJSON(m, stdout, stderr)
 	}
 	fmt.Fprintf(stdout, "manifest is valid: %s, %s, %s, %s\n", plural(len(m.Backends), "backend"),
 		plural(len(m.Pools), "model"), plural(len(m.Roles), "role"), plural(len(m.Clients), "client"))
@@ -103,6 +112,60 @@ func check(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// describeJSON writes what a valid manifest defines as one JSON object, as the gateway reads it:
+// every backend, model, role and client, with each role resolved to its model, and the hashes of
+// the keys. A machine's own setup uses it to check the manifest against its other records (the
+// models its model server loads, the keys it holds) without a second reader of the manifest's
+// format that could read it differently. The hashes are no secret: the manifest holds them so it
+// can be read (D-012).
+func describeJSON(m *manifest.Manifest, stdout, stderr io.Writer) int {
+	type backend struct {
+		Kind string `json:"kind"`
+		URL  string `json:"url"`
+	}
+	type model struct {
+		Backend string `json:"backend"`
+		ID      string `json:"id"`
+		Slots   int    `json:"slots"`
+	}
+	type role struct {
+		Grade string `json:"grade,omitempty"`
+		Model string `json:"model"`
+	}
+	type client struct {
+		Key       string   `json:"key"`
+		Weight    int      `json:"weight"`
+		Roles     []string `json:"roles"`
+		WaitingMB int64    `json:"waiting_mb"`
+	}
+	out := struct {
+		Backends map[string]backend `json:"backends"`
+		Models   map[string]model   `json:"models"`
+		Roles    map[string]role    `json:"roles"`
+		Clients  map[string]client  `json:"clients"`
+		AdminKey string             `json:"admin_key"`
+	}{map[string]backend{}, map[string]model{}, map[string]role{}, map[string]client{}, m.AdminKey}
+	for name, b := range m.Backends {
+		out.Backends[name] = backend{b.Kind, b.URL}
+	}
+	for name, p := range m.Pools {
+		out.Models[name] = model{p.Backend, p.Model, p.Slots}
+	}
+	for name, r := range m.Roles {
+		out.Roles[name] = role{r.Grade, r.Pool}
+	}
+	for name, c := range m.Clients {
+		out.Clients[name] = client{c.KeyHash, c.Weight, sorted(c.Roles), c.WaitingLimit >> 20}
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(out); err != nil {
+		fmt.Fprintf(stderr, "quartermaster: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
 // stopSignals registers the channel that tells serve to stop. A test replaces it to stop the
 // gateway without sending a signal to its own process.
 var stopSignals = func(c chan<- os.Signal) { signal.Notify(c, os.Interrupt, syscall.SIGTERM) }
@@ -115,10 +178,27 @@ var (
 	lastLines = 2 * time.Second
 )
 
+// The request log's defaults when it goes to a file (D-019): files of 10 MiB, three old ones kept,
+// so the log never takes more than 40 MiB, some two hundred thousand requests at about two
+// hundred bytes a line.
+// The size is held to at most 1024 MiB, which is far past any use and keeps the size in bytes
+// well inside the number it is counted in.
+const (
+	defaultLogMB   = 10
+	defaultLogKeep = 3
+	maxLogMB       = 1024
+)
+
 func serve(args []string, stdout, stderr io.Writer) int {
-	var listen *string
+	var listen, logPath *string
+	var logMB, logKeep *int
+	var flags *flag.FlagSet
 	m, code := load("serve", args, stderr, func(fs *flag.FlagSet) {
+		flags = fs
 		listen = fs.String("listen", "", "the address to answer on, HOST:PORT")
+		logPath = fs.String("log", "", "the file for the request log, kept under a ceiling; standard output when not given")
+		logMB = fs.Int("log-mb", defaultLogMB, "the size, in MiB, at which the log file is moved aside")
+		logKeep = fs.Int("log-keep", defaultLogKeep, "how many old log files are kept")
 	})
 	if m == nil {
 		return code
@@ -129,15 +209,40 @@ func serve(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "quartermaster: %v\n", err)
 		return 2
 	}
+	// The request log goes to standard output unless a file is named, and then to that file under
+	// a ceiling (D-019): whatever runs a development gateway keeps its output as it likes, and an
+	// installed gateway, which runs for months, cannot fill the disk with it. The limits are
+	// checked before the file is opened, and the file is opened before the address is taken, so
+	// a gateway that could not keep its log never starts.
+	var logTo io.Writer = stdout
+	// A limit given with no file is refused whatever its value, the default's included, since it
+	// says the person expected a file.
+	given := map[string]bool{}
+	flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	if *logPath == "" && (given["log-mb"] || given["log-keep"]) {
+		fmt.Fprintln(stderr, "quartermaster: -log-mb and -log-keep need -log FILE")
+		return 2
+	}
+	if *logPath != "" {
+		if *logMB < 1 || *logMB > maxLogMB || *logKeep < 0 {
+			fmt.Fprintf(stderr, "quartermaster: -log-mb must be 1 to %d and -log-keep at least 0 (got %d and %d)\n", maxLogMB, *logMB, *logKeep)
+			return 2
+		}
+		lf, err := logfile.Open(*logPath, int64(*logMB)<<20, *logKeep)
+		if err != nil {
+			fmt.Fprintf(stderr, "quartermaster: the request log: %v\n", err)
+			return 1
+		}
+		defer lf.Close()
+		logTo = lf
+	}
 	// The address is taken before anything is said, so "listening" is only printed when it is true.
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
 		fmt.Fprintf(stderr, "quartermaster: %v\n", err)
 		return 1
 	}
-	// The request log goes to standard output, one JSON line a request. Whatever runs the gateway
-	// decides where that is kept.
-	gw := gateway.New(m, stdout)
+	gw := gateway.New(m, logTo)
 	srv := &http.Server{
 		Handler: gw.Handler(),
 		// A client that connects and sends nothing is dropped. There is no limit on the answer:

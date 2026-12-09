@@ -189,7 +189,8 @@ are recorded in D-017.
 - **What the client gets:** the backend's answer as it was sent, status, headers and body, the
   backend's own `model` field and redirects included. An answer the backend breaks off part way
   reaches the client broken, never as an answer that looks whole.
-- **The log** is one JSON line for each request, on standard output: `outcome` (`served`,
+- **The log** is one JSON line for each request, on standard output, or with `-log FILE` in that
+  file, kept under a ceiling of 40 MiB by default (D-019): `outcome` (`served`,
   `refused`, `gave_up_waiting`, `client_left`, `stopped_waiting`, `cut_off_by_stop`,
   `backend_unreachable` or `backend_broke_off`),
   `status`, `path`, `client`, `role`, `backend`, `model`, `wait_ms`, `run_ms`, and
