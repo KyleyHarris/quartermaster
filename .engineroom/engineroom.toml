@@ -2,7 +2,9 @@
 # win section by section; whatever they leave out is taken from here.
 #
 # The repository runs one server, the gateway (.engineroom/up and down). Each checkout serves it on its own slot's port,
-# so a worktree under test never takes the address the main clone's gateway answers on.
+# so a worktree under test never takes the address the main clone's gateway answers on. A machine
+# that also runs an installed gateway gives that one a port of its own, which no checkout is given
+# (D-011), so a development run never answers in place of the gateway clients use.
 
 [ports]
-gateway = 21000
+gateway = 21100
