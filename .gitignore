@@ -1,9 +1,13 @@
 # Personal, per-machine material at any depth (plans, memory, notes) never enters the repository.
 **/local/
 
-# Build output.
+# Build output. The live view's build in internal/webui/dist is committed, since the binary
+# embeds it (D-023).
 /bin/
 /dist/
+
+# The live view's installed packages: npm ci puts them back.
+node_modules/
 
 # Finder window settings: per machine.
 .DS_Store

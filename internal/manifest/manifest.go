@@ -31,6 +31,10 @@ type Manifest struct {
 	// AdminKey is the hash of the administration key, or empty when the manifest names none, in
 	// which case nothing can pause the gateway.
 	AdminKey string
+	// ViewerKey is the hash of the viewer key, or empty when the manifest names none. It lets a
+	// person watch the gateway's live view and do nothing else: it cannot send a request or
+	// pause the gateway, so it can be kept in a browser with less care than the administration key.
+	ViewerKey string
 	// Pools holds one entry for each model in the manifest, under the model's name there: the
 	// slots belong to the model, not to a role or a grade, so everything on one model shares them.
 	Pools map[string]Pool
@@ -92,6 +96,7 @@ type file struct {
 	Roles    map[string]fileRole    `toml:"roles"`
 	Clients  map[string]fileClient  `toml:"clients"`
 	Admin    *fileAdmin             `toml:"admin"`
+	Viewer   *fileAdmin             `toml:"viewer"`
 }
 
 type fileBackend struct {
@@ -135,6 +140,7 @@ const DefaultWaitingMB = 256
 // and silently become one request at a time.
 const MaxWaitingMB = 1 << 20
 
+// fileAdmin is a section that holds one key and nothing else: [admin] and [viewer].
 type fileAdmin struct {
 	Key string `toml:"key"`
 }
@@ -363,6 +369,10 @@ func Parse(text string) (*Manifest, error) {
 	if f.Admin != nil {
 		claim("admin", f.Admin.Key)
 		m.AdminKey = f.Admin.Key
+	}
+	if f.Viewer != nil {
+		claim("viewer", f.Viewer.Key)
+		m.ViewerKey = f.Viewer.Key
 	}
 
 	for _, n := range sorted(f.Clients) {

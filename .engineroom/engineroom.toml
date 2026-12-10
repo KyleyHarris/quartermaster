@@ -1,10 +1,13 @@
 # What this repository recommends to engineroom for its own checkouts: a developer's own settings
 # win section by section; whatever they leave out is taken from here.
 #
-# The repository runs one server, the gateway (.engineroom/up and down). Each checkout serves it on its own slot's port,
+# The repository runs one server, the gateway (.engineroom/up and down), which also answers its
+# live view on a second port. Each checkout serves it on its own slot's port,
 # so a worktree under test never takes the address the main clone's gateway answers on. A machine
 # that also runs an installed gateway gives that one a port of its own, which no checkout is given
 # (D-011), so a development run never answers in place of the gateway clients use.
 
 [ports]
 gateway = 21100
+# The live view's own listener (D-023), beside the gateway's.
+ui = 21101

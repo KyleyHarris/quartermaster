@@ -49,6 +49,15 @@ type Gateway struct {
 	// active counts requests being handled, so the process can wait for each one's log line
 	// before it exits.
 	active atomic.Int64
+	// hub publishes each request to the live view as it waits, runs and finishes (D-023).
+	hub *hub
+	// started is when the gateway was made, and build what it was built from, both for the live
+	// view to show.
+	started time.Time
+	build   string
+	// tickEvery is how often the live view is sent the clock and what is waiting. It is a field
+	// so the tests can shorten it.
+	tickEvery time.Duration
 }
 
 // retryAfter is the Retry-After, in seconds, sent with queue_full and stopping (D-018). The
@@ -83,18 +92,33 @@ func New(m *manifest.Manifest, logTo io.Writer) *Gateway {
 		http: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}},
-		log:     slog.New(slog.NewJSONHandler(logTo, nil)),
-		maxBody: defaultMaxBody,
-		waiting: map[string]int64{},
+		log:       slog.New(slog.NewJSONHandler(logTo, nil)),
+		maxBody:   defaultMaxBody,
+		waiting:   map[string]int64{},
+		hub:       newHub(),
+		started:   time.Now(),
+		tickEvery: time.Second,
 	}
+}
+
+// SetBuild names what the gateway was built from, for the live view. Call it before serving.
+func (g *Gateway) SetBuild(build string) { g.build = build }
+
+// setPaused turns the pause switch and tells the live view, from either listener.
+func (g *Gateway) setPaused(paused bool) {
+	g.sched.SetPaused(paused)
+	g.hub.paused(paused)
 }
 
 // Stop starts the gateway's stop (D-018): every waiting request is refused at once with 503 and
 // the code "stopping", and so is every later one, so their clients know to send them again
 // rather than wait for an answer that cannot come. Running requests carry on; the server's own
 // shutdown decides how long they have.
+// The live view's streams end too, since a stream never ends on its own and would hold the
+// stop for its whole time.
 func (g *Gateway) Stop() {
 	g.sched.Stop()
+	g.hub.close()
 }
 
 // CutOff marks that the stop's time is up and the requests still running are about to have their
@@ -175,8 +199,8 @@ func (g *Gateway) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /v1/models", g.models)
 	mux.HandleFunc("POST /v1/", g.serve)
-	mux.HandleFunc("POST /admin/pause", g.admin(func() { g.sched.SetPaused(true) }))
-	mux.HandleFunc("POST /admin/resume", g.admin(func() { g.sched.SetPaused(false) }))
+	mux.HandleFunc("POST /admin/pause", g.admin(func() { g.setPaused(true) }))
+	mux.HandleFunc("POST /admin/resume", g.admin(func() { g.setPaused(false) }))
 	mux.HandleFunc("GET /admin/status", g.admin(func() {}))
 	return mux
 }
@@ -254,6 +278,8 @@ type entry struct {
 	reason    string
 	wait, run time.Duration
 	tok       tokens
+	// id is the request's id in the live view once it started to wait, and 0 before.
+	id uint64
 }
 
 func (g *Gateway) record(r *http.Request, e entry) {
@@ -269,6 +295,11 @@ func (g *Gateway) record(r *http.Request, e entry) {
 		attrs = append(attrs, "completion_tokens", *e.tok.completion)
 	}
 	g.log.Info("request", attrs...)
+	// The live view gets the same fields as the log line, and nothing more.
+	g.hub.done(Record{ID: e.id, Time: time.Now(), Outcome: e.outcome, Status: e.status, Reason: e.reason,
+		Path: e.path, Client: e.client, Role: e.role, Backend: e.backend, Model: e.model,
+		WaitMS: e.wait.Milliseconds(), RunMS: e.run.Milliseconds(),
+		PromptTokens: e.tok.prompt, CompletionTokens: e.tok.completion})
 }
 
 // serve handles a request for a model: every POST under /v1/.
@@ -388,6 +419,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request) {
 	// 4. Wait or run. The wait ends when a slot is free, the client gives up or the gateway
 	// stops. Either way the request is no longer waiting, and its claim is given back.
 	waitFrom := time.Now()
+	e.id = g.hub.waiting(client, role, rl.Pool)
 	release, err := g.sched.Acquire(r.Context(), rl.Pool, client, c.Weight)
 	g.leave(client, claimed)
 	holding = false
@@ -405,6 +437,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	runFrom := time.Now()
+	g.hub.running(e.id, e.wait)
 	// The slot is held until the last byte of the answer has gone, because that is how long the
 	// model is busy with it.
 	defer func() {

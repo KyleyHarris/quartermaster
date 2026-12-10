@@ -565,3 +565,47 @@ up and could reach the gateway.
   one that shows a client is set up; the refused one shows only that something knocked.
 - **Considered: a separate field for each kind of fault.** Lost because the client already gets one
   code naming its refusal, and the log saying the same code is what lets the two be matched.
+
+## D-023 A live view of the gateway, on an address of its own
+
+**Status:** Decided, 2026-12-10.
+
+The log says what happened, a line at a time. A person running the gateway also wants to see what
+is happening: who is talking to it, what is waiting and running on each model, how long things
+take, and whether the shares are working. They want it from the machine itself and from their
+other machines on a private network.
+
+- **A second, optional listener, `serve -ui HOST:PORT`, answers the live view and nothing else.**
+  The model API is never reachable through it, so the view can be opened to other machines while
+  the model API stays on the machine. It is held to the same address rules as `-listen` (D-016).
+  Reaching it from other machines over HTTPS is the machine's own setup, such as a private
+  network's own serving of a local port, not the gateway's.
+- **A viewer key, `[viewer]` in the manifest,** may watch and do nothing else. The administration
+  key may watch too, and is the only key that can turn the pause switch from the view. A client's
+  key cannot watch: a client may use the gateway, not see every other client use it.
+- **What it shows is what the log holds,** live: each request as it starts to wait, starts to run
+  and finishes, with the fields of its log line; never request or answer text.
+- **One stream, `GET /api/events`, as server-sent events,** opening with a snapshot (the models,
+  the clients, what is waiting and running, and the last 500 finished requests) and then each
+  change, with a tick each second for the clock and the bytes each client has waiting. The
+  snapshot and the changes after it are taken under one lock, so nothing is missed or seen twice.
+- **A browser can never hold up a request.** Each one may fall 256 events behind; past that it is
+  dropped, and it reconnects to a fresh snapshot. A stop ends every stream, so the browsers
+  watching cannot hold the stop open, and the view's listener has one second to close.
+- **The page is TypeScript built with the toolchain floor** (Vite, TypeScript 7, oxlint), in
+  `ui/`. It is built into `internal/webui/dist` and embedded in the binary, and the build is
+  committed, so `go install` builds a gateway with its page from source with no Node on the
+  machine. The gate rebuilds it and fails when the committed build is not the build of the
+  source. The page loads nothing from anywhere else: its own files, the machine's own fonts, and
+  a policy that allows no other origin.
+- **The key is sent in the Authorization header** from a fetch, not in the address an
+  EventSource would need, where it would be kept in history and in any log on the way. The
+  browser keeps it in local storage until the person signs out.
+- **Considered: plain JavaScript with no build.** Lost because the toolchain floor holds for
+  every TypeScript or JavaScript project, and the cost it saves, a second build in a Go
+  repository, is paid once by committing the build.
+- **Considered: serving the view on the gateway's own address.** Lost because opening the view to
+  other machines would then open the model API to them too.
+- **Considered: polling a status route instead of a stream.** Lost because requests that start
+  and finish between two polls would never be seen, and the live slots would move in jumps.
+

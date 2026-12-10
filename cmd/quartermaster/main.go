@@ -1,7 +1,7 @@
 // quartermaster shares one machine's local models between client programs by weighted shares.
 //
-//	quartermaster serve -manifest FILE -listen HOST:PORT [-log FILE [-log-mb N] [-log-keep N]]
-//	                                                       run the gateway
+//	quartermaster serve -manifest FILE -listen HOST:PORT [-ui HOST:PORT]
+//	                    [-log FILE [-log-mb N] [-log-keep N]]   run the gateway
 //	quartermaster check -manifest FILE [-json]             check a manifest and say what it defines
 //	quartermaster key new NAME                             make a key and print its manifest line
 package main
@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"runtime/debug"
 	"sort"
 	"syscall"
 	"time"
@@ -26,10 +27,12 @@ import (
 	"github.com/KyleyHarris/quartermaster/internal/keys"
 	"github.com/KyleyHarris/quartermaster/internal/logfile"
 	"github.com/KyleyHarris/quartermaster/internal/manifest"
+	"github.com/KyleyHarris/quartermaster/internal/webui"
 )
 
 const usage = `usage:
-  quartermaster serve -manifest FILE -listen HOST:PORT [-log FILE [-log-mb N] [-log-keep N]]
+  quartermaster serve -manifest FILE -listen HOST:PORT [-ui HOST:PORT]
+                      [-log FILE [-log-mb N] [-log-keep N]]
   quartermaster check -manifest FILE [-json]
   quartermaster key new NAME
 `
@@ -139,12 +142,13 @@ func describeJSON(m *manifest.Manifest, stdout, stderr io.Writer) int {
 		WaitingMB int64    `json:"waiting_mb"`
 	}
 	out := struct {
-		Backends map[string]backend `json:"backends"`
-		Models   map[string]model   `json:"models"`
-		Roles    map[string]role    `json:"roles"`
-		Clients  map[string]client  `json:"clients"`
-		AdminKey string             `json:"admin_key"`
-	}{map[string]backend{}, map[string]model{}, map[string]role{}, map[string]client{}, m.AdminKey}
+		Backends  map[string]backend `json:"backends"`
+		Models    map[string]model   `json:"models"`
+		Roles     map[string]role    `json:"roles"`
+		Clients   map[string]client  `json:"clients"`
+		AdminKey  string             `json:"admin_key"`
+		ViewerKey string             `json:"viewer_key"`
+	}{map[string]backend{}, map[string]model{}, map[string]role{}, map[string]client{}, m.AdminKey, m.ViewerKey}
 	for name, b := range m.Backends {
 		out.Backends[name] = backend{b.Kind, b.URL}
 	}
@@ -176,6 +180,11 @@ var stopSignals = func(c chan<- os.Signal) { signal.Notify(c, os.Interrupt, sysc
 var (
 	stopGrace = 20 * time.Second
 	lastLines = 2 * time.Second
+	// uiGrace is how long the live view's listener has to close. It has no request worth waiting
+	// for: its streams are ended by the stop and its files are small. The limit is there because a
+	// connection a browser opened ahead of use, and has sent nothing on, is not counted idle until
+	// it is five seconds old, and would otherwise hold the stop that long.
+	uiGrace = time.Second
 )
 
 // The request log's defaults when it goes to a file (D-019): files of 10 MiB, three old ones kept,
@@ -190,12 +199,13 @@ const (
 )
 
 func serve(args []string, stdout, stderr io.Writer) int {
-	var listen, logPath *string
+	var listen, uiListen, logPath *string
 	var logMB, logKeep *int
 	var flags *flag.FlagSet
 	m, code := load("serve", args, stderr, func(fs *flag.FlagSet) {
 		flags = fs
 		listen = fs.String("listen", "", "the address to answer on, HOST:PORT")
+		uiListen = fs.String("ui", "", "an address for the live view alone, HOST:PORT; none when not given")
 		logPath = fs.String("log", "", "the file for the request log, kept under a ceiling; standard output when not given")
 		logMB = fs.Int("log-mb", defaultLogMB, "the size, in MiB, at which the log file is moved aside")
 		logKeep = fs.Int("log-keep", defaultLogKeep, "how many old log files are kept")
@@ -208,6 +218,19 @@ func serve(args []string, stdout, stderr io.Writer) int {
 	if err := checkListen(*listen); err != nil {
 		fmt.Fprintf(stderr, "quartermaster: %v\n", err)
 		return 2
+	}
+	// The live view has an address of its own, so it can be opened to other machines while the
+	// model API stays on this one (D-023). It is held to the same rules as the gateway's.
+	if *uiListen != "" {
+		if err := checkListen(*uiListen); err != nil {
+			fmt.Fprintf(stderr, "quartermaster: -ui: %v\n", err)
+			return 2
+		}
+		// Port 0 asks the system for a free port, so two of them are always two addresses.
+		if _, port, _ := net.SplitHostPort(*uiListen); *uiListen == *listen && port != "0" {
+			fmt.Fprintln(stderr, "quartermaster: -ui must be another address than -listen")
+			return 2
+		}
 	}
 	// The request log goes to standard output unless a file is named, and then to that file under
 	// a ceiling (D-019): whatever runs a development gateway keeps its output as it likes, and an
@@ -242,7 +265,18 @@ func serve(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "quartermaster: %v\n", err)
 		return 1
 	}
+	// Taken now too, before anything is said, so a gateway that could not have its live view does
+	// not start without it.
+	var uiLn net.Listener
+	if *uiListen != "" {
+		if uiLn, err = net.Listen("tcp", *uiListen); err != nil {
+			ln.Close()
+			fmt.Fprintf(stderr, "quartermaster: -ui: %v\n", err)
+			return 1
+		}
+	}
 	gw := gateway.New(m, logTo)
+	gw.SetBuild(build())
 	srv := &http.Server{
 		Handler: gw.Handler(),
 		// A client that connects and sends nothing is dropped. There is no limit on the answer:
@@ -251,8 +285,14 @@ func serve(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stderr, "quartermaster: listening on %s\n", ln.Addr())
 
-	done := make(chan error, 1)
+	done := make(chan error, 2)
 	go func() { done <- srv.Serve(ln) }()
+	var uiSrv *http.Server
+	if uiLn != nil {
+		uiSrv = &http.Server{Handler: gw.UIHandler(webui.Files()), ReadHeaderTimeout: 10 * time.Second}
+		fmt.Fprintf(stderr, "quartermaster: live view on %s\n", uiLn.Addr())
+		go func() { done <- uiSrv.Serve(uiLn) }()
+	}
 	stop := make(chan os.Signal, 1)
 	stopSignals(stop)
 	select {
@@ -265,9 +305,24 @@ func serve(args []string, stdout, stderr io.Writer) int {
 	// and running ones are given a short time to finish. Requests still running after that are
 	// cut off, since the process is going away, and each is given a moment to write its log
 	// line: closing a connection only starts a request's end.
+	// The stop also ends the live view's streams, so its listener closes at once.
 	gw.Stop()
 	ctx, cancel := context.WithTimeout(context.Background(), stopGrace)
 	defer cancel()
+	// Shut down beside the gateway's own listener and waited for below, so the process does not
+	// exit part way through closing it.
+	uiDone := make(chan struct{})
+	go func() {
+		defer close(uiDone)
+		if uiSrv == nil {
+			return
+		}
+		uiCtx, uiCancel := context.WithTimeout(ctx, uiGrace)
+		defer uiCancel()
+		if uiSrv.Shutdown(uiCtx) != nil {
+			_ = uiSrv.Close()
+		}
+	}()
 	if err := srv.Shutdown(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		gw.CutOff()
 		_ = srv.Close()
@@ -275,8 +330,54 @@ func serve(args []string, stdout, stderr io.Writer) int {
 	if !gw.Wait(lastLines) {
 		fmt.Fprintln(stderr, "quartermaster: some requests ended without a log line")
 	}
+	<-uiDone
 	fmt.Fprintln(stderr, "quartermaster: stopped")
 	return 0
+}
+
+// build names what the binary was built from, for the live view, as a short commit where one is
+// known: the commit of the checkout it was built in, marked when the checkout had changes, or the
+// commit a pseudo-version names (an install of a commit rather than a release). A release's own
+// version is shown as it is. "unknown" when the build recorded none of these.
+func build() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "unknown"
+	}
+	rev, dirty := "", false
+	for _, s := range info.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			rev = s.Value
+		case "vcs.modified":
+			dirty = s.Value == "true"
+		}
+	}
+	return describeBuild(info.Main.Version, rev, dirty)
+}
+
+// pseudoVersion matches a Go pseudo-version and takes the commit at its end.
+var pseudoVersion = regexp.MustCompile(`-\d{14}-([0-9a-f]{12})(?:\+dirty)?$`)
+
+// describeBuild is build's choice, apart from where the facts come from, so it can be tested.
+func describeBuild(version, rev string, dirty bool) string {
+	short := func(c string) string {
+		if len(c) > 7 {
+			return c[:7]
+		}
+		return c
+	}
+	switch {
+	case rev != "" && dirty:
+		return short(rev) + " (changed)"
+	case rev != "":
+		return short(rev)
+	case pseudoVersion.MatchString(version):
+		return short(pseudoVersion.FindStringSubmatch(version)[1])
+	case version != "" && version != "(devel)":
+		return version
+	}
+	return "unknown"
 }
 
 // checkListen refuses an address the gateway should not answer on. An address with no host
@@ -338,9 +439,11 @@ func key(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "quartermaster: %v\n", err)
 		return 1
 	}
+	// The administration and viewer keys each have a section of their own; any other name is a
+	// client's.
 	section := "[clients." + name + "]"
-	if name == "admin" {
-		section = "[admin]"
+	if name == "admin" || name == "viewer" {
+		section = "[" + name + "]"
 	}
 	fmt.Fprintf(stdout, "The key, shown this once. Keep it in the secret store of whatever sends it:\n\n  %s\n\n", k)
 	fmt.Fprintf(stdout, "The line for %s in the manifest:\n\n  key = %q\n", section, hash)

@@ -130,9 +130,11 @@ type harness struct {
 	t     *testing.T
 	gw    *Gateway
 	front *httptest.Server
-	back  *backend
-	log   *lockedBuffer
-	key   map[string]string
+	// ui is the live view's listener, serving the files in uiFiles.
+	ui   *httptest.Server
+	back *backend
+	log  *lockedBuffer
+	key  map[string]string
 }
 
 type options struct {
@@ -201,7 +203,7 @@ func setup(t *testing.T, o options) *harness {
 	}
 	h := &harness{t: t, back: newBackend(t, o.handle), log: &lockedBuffer{}, key: map[string]string{}}
 	hash := map[string]string{}
-	for _, name := range []string{"app-a", "app-b", "app-c", "admin"} {
+	for _, name := range []string{"app-a", "app-b", "app-c", "admin", "viewer"} {
 		k, hh, err := keys.New()
 		if err != nil {
 			t.Fatal(err)
@@ -212,6 +214,7 @@ func setup(t *testing.T, o options) *harness {
 	if o.noAdmin {
 		admin = ""
 	}
+	admin += "\n[viewer]\nkey = \"" + hash["viewer"] + "\"\n"
 	url := h.back.srv.URL
 	if o.backendURL != "" {
 		url = o.backendURL
@@ -223,6 +226,8 @@ func setup(t *testing.T, o options) *harness {
 	h.gw = New(m, h.log)
 	h.front = httptest.NewServer(h.gw.Handler())
 	t.Cleanup(h.front.Close)
+	h.ui = httptest.NewServer(h.gw.UIHandler(uiFiles))
+	t.Cleanup(h.ui.Close)
 	return h
 }
 

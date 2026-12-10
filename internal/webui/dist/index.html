@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>quartermaster</title>
+    <script type="module" crossorigin src="/assets/index-CM1imI0C.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-CsnsMfcO.css">
+  </head>
+  <body>
+    <main class="page">
+      <form id="sign-in" class="card sign-in" hidden>
+        <h1>quartermaster</h1>
+        <p class="small">
+          Sign in with the gateway's viewer key, or its administration key to pause and resume.
+        </p>
+        <label for="key">Key</label>
+        <input id="key" type="password" autocomplete="off" spellcheck="false" required />
+        <p id="sign-in-error" class="red small" role="alert"></p>
+        <button class="btn btn-accent" type="submit">Watch</button>
+      </form>
+      <div id="app" class="stack app" hidden></div>
+    </main>
+  </body>
+</html>
