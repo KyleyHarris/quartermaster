@@ -1,0 +1,23 @@
+{
+  "name": "quartermaster-live-view",
+  "private": true,
+  "type": "module",
+  "description": "The live view of a quartermaster gateway: built into internal/webui/dist and embedded in the binary",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite",
+    "test": "vitest run",
+    "typecheck": "node ./node_modules/typescript/bin/tsc --noEmit",
+    "lint": "oxlint --type-aware --deny-warnings --report-unused-disable-directives-severity=error",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "oxlint": "^1.97.0",
+    "oxlint-tsgolint": "^7.0.2009",
+    "prettier": "3.10.2",
+    "typescript": "7.0.2",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  }
+}

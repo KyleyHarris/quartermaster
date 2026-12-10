@@ -179,7 +179,8 @@ are recorded in D-017.
   the same for a role that does not exist), `bad_request` (400), `request_too_large` (413, over
   64 MiB), `queue_full` (429, the client's waiting limit reached, D-018), `stopping` (503, the
   gateway is stopping, D-018), `backend_unreachable` (502) and `not_admin` (401 on the
-  administration routes). `queue_full` and `stopping` carry `Retry-After: 10`.
+  administration routes). `queue_full` and `stopping` carry `Retry-After: 10`. The live view
+  refuses a key that is not the viewer or administration key with `not_viewer` (401).
 - **What the backend gets:** the request with the role replaced by the model's id at the backend,
   the defaults only where the request left a field out, and every other field's value as it was
   sent. The JSON around the values is written again: fields in name order, the whitespace
@@ -211,6 +212,19 @@ are recorded in D-017.
 - **Stopping** refuses every waiting request at once with `stopping`, and every later one, and
   gives running ones 20 seconds to finish. Those still running then are cut off, and the
   process waits up to 2 seconds more for their log lines before it exits (D-018).
+- **The live view** (D-023) is served only with `serve -ui HOST:PORT`, on that address alone, which
+  never answers the model API:
+
+| Route | Key | What it does |
+|---|---|---|
+| `GET /`, `GET /assets/...` | none | The page, embedded in the binary. It holds nothing secret. |
+| `GET /api/events` | the viewer or administration key | Server-sent events: a `snapshot`, then `wait`, `run`, `done` and `paused` as they happen and a `tick` each second. |
+| `POST /api/pause`, `POST /api/resume` | the administration key | The pause switch, as on the gateway's own address. |
+
+  A request's events carry the fields of its log line and an id that links them; a refused request
+  has no id and only a `done`. The last 500 finished requests are kept in memory for a page that
+  opens. A browser more than 256 events behind is dropped and reconnects to a fresh snapshot; a
+  stop ends every stream. The page allows no script, style or connection from any other origin.
 
 ## What it does not do
 

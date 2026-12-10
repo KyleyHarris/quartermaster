@@ -3,7 +3,8 @@
 A small gateway that shares one machine's local models fairly between the programs that use them.
 
 **Status: the local gateway is built and not yet released.** It serves local models by weighted
-shares, with client keys, local grades and the pause switch. Cloud requests come next (D-010).
+shares, with client keys, local grades, the pause switch and a live view in the browser. Cloud
+requests come next (D-010).
 See `docs/design.md` for the design and the questions it leaves open, and `docs/decisions.md`
 for what has been decided and why.
 
@@ -30,9 +31,11 @@ go build -o bin/quartermaster ./cmd/quartermaster
 
 bin/quartermaster key new app-a            # a client key, shown once, and its manifest line
 bin/quartermaster key new admin            # the administration key, for pausing
+bin/quartermaster key new viewer           # the viewer key, for watching the live view and nothing else
 bin/quartermaster check -manifest FILE     # check a manifest and say what it defines (-json for a program)
 bin/quartermaster serve -manifest FILE -listen 127.0.0.1:PORT
 bin/quartermaster serve -manifest FILE -listen 127.0.0.1:PORT -log FILE   # the log in a file, kept under 40 MiB
+bin/quartermaster serve -manifest FILE -listen 127.0.0.1:PORT -ui 127.0.0.1:UIPORT  # with the live view
 ```
 
 `examples/manifest.toml` is a manifest with invented names to start from. A client then sends
@@ -41,6 +44,12 @@ token and a role in the `model` field. The request log, one JSON line a request 
 or answer text, goes to standard output, or with `-log FILE` to that file: it is moved aside at
 10 MiB (`-log-mb`) and three old files are kept (`-log-keep`), so it never grows past 40 MiB.
 
+With `-ui`, `http://127.0.0.1:UIPORT/` is the live view: who is talking to the gateway, what is
+waiting and running on each model, how long things take, each client's share against its
+weight, and the log as it happens. Sign in with the viewer key, or the administration key to
+pause and resume. That address answers the view and nothing else, so it can be opened to other
+machines while the model API stays on this one.
+
 ## Working on it
 
 ```
@@ -48,8 +57,19 @@ scripts/install-hooks.sh   # once per clone
 scripts/verify.sh          # the gate: run before presenting work or committing
 ```
 
-With engineroom, `.engineroom/up` builds and runs this checkout's gateway on its slot's port and
-`.engineroom/down` stops it. The manifest it serves is your own, kept out of git at
+The live view's page is TypeScript in `ui/`, built into `internal/webui/dist`, which the binary
+embeds and which is committed. After changing it:
+
+```
+cd ui && npm ci            # once, with the Node version in ui/.nvmrc
+npm run build              # then commit internal/webui/dist with the source
+```
+
+The gate checks the page's format, types, lint and tests, and that the committed build is the
+build of the source.
+
+With engineroom, `.engineroom/up` builds and runs this checkout's gateway on its slot's port, with
+its live view on the slot's `ui` port, and `.engineroom/down` stops it. The manifest it serves is your own, kept out of git at
 `.engineroom/local/manifest.toml` (or wherever `QUARTERMASTER_MANIFEST` says).
 
 This repository is public. Nothing personal may enter it: `scripts/check-personal.sh` refuses

@@ -8,6 +8,7 @@ import (
 const h1 = `"sha256:1111111111111111111111111111111111111111111111111111111111111111"`
 const h2 = `"sha256:2222222222222222222222222222222222222222222222222222222222222222"`
 const h3 = `"sha256:3333333333333333333333333333333333333333333333333333333333333333"`
+const h4 = `"sha256:4444444444444444444444444444444444444444444444444444444444444444"`
 
 // good is a small valid manifest the refusal cases below each change in one place.
 const good = `
@@ -48,6 +49,9 @@ grade = "low"
 
 [admin]
 key = ` + h1 + `
+
+[viewer]
+key = ` + h4 + `
 
 [clients.app-a]
 key    = ` + h2 + `
@@ -116,6 +120,9 @@ func TestGoodManifest(t *testing.T) {
 	if m.AdminKey == "" {
 		t.Error("admin key was not read")
 	}
+	if m.ViewerKey != strings.Trim(h4, `"`) {
+		t.Errorf("viewer key = %q, want the [viewer] section's", m.ViewerKey)
+	}
 	// A client's waiting limit is the one it states, or the default.
 	if got := m.Clients["app-b"].WaitingLimit; got != 8<<20 {
 		t.Errorf("app-b waiting limit %d, want 8 MiB", got)
@@ -173,6 +180,17 @@ func TestAdminKeyIsOptional(t *testing.T) {
 	}
 }
 
+// A manifest with no viewer key is valid: then only the administration key can watch.
+func TestViewerKeyIsOptional(t *testing.T) {
+	m, err := Parse(strings.Replace(good, "[viewer]\nkey = "+h4+"\n", "", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.ViewerKey != "" {
+		t.Errorf("ViewerKey = %q, want empty", m.ViewerKey)
+	}
+}
+
 // Each case changes the good manifest in one place and names the words the refusal must carry.
 // A case that was accepted would mean a slip in a hand-edited file goes unnoticed: a misspelt
 // setting ignored, a client given a share of zero, a request able to leave the machine.
@@ -225,6 +243,11 @@ func TestRefusals(t *testing.T) {
 		{"two clients with one key", h3, h2, "clients.app-b: key is the same as clients.app-a"},
 		{"a client with the administration key", h3, h1, "clients.app-b: key is the same as admin"},
 		{"administration key that is not a hash", h1, `"secret"`, "admin: key must be"},
+		// A viewer key that was also a client's or the administrator's would let one key do both.
+		{"viewer key that is not a hash", h4, `"secret"`, "viewer: key must be"},
+		{"the viewer key the same as the administration key", h4, h1, "viewer: key is the same as admin"},
+		{"a client with the viewer key", h3, h4, "clients.app-b: key is the same as viewer"},
+		{"a viewer section with another setting", "[viewer]", "[viewer]\nweight = 1", "viewer.weight: unknown setting"},
 		{"a cloud provider", "[admin]", "[providers.one]\nprogram = \"x\"\n[admin]", "providers.one.program: cloud providers and levels are not supported"},
 		{"a cloud level", "[admin]", "[levels.light]\nmodel = \"x\"\n[admin]", "levels.light.model: cloud providers and levels are not supported"},
 		{"a role naming a level", "grade = \"low\"", "grade = \"low\"\nlevel = \"light\"", "roles.fast.level: overflow to a cloud level is not supported"},

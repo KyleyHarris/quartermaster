@@ -4,6 +4,7 @@ package main
 // is exercised as a person would type it, exit code included.
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -98,7 +99,8 @@ func TestCheckDescribesAManifestAsJSON(t *testing.T) {
 			Roles     []string
 			WaitingMB int64 `json:"waiting_mb"`
 		}
-		AdminKey string `json:"admin_key"`
+		AdminKey  string `json:"admin_key"`
+		ViewerKey string `json:"viewer_key"`
 	}
 	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
 		t.Fatalf("not JSON: %v\n%s", err, stdout)
@@ -118,6 +120,7 @@ func TestCheckDescribesAManifestAsJSON(t *testing.T) {
 		{"client weight", got.Clients["app-b"].Weight, 3},
 		{"client key hash", got.Clients["scripts"].Key, "sha256:0000000000000000000000000000000000000000000000000000000000000004"},
 		{"admin key hash", got.AdminKey, "sha256:0000000000000000000000000000000000000000000000000000000000000001"},
+		{"viewer key hash", got.ViewerKey, "sha256:0000000000000000000000000000000000000000000000000000000000000005"},
 		{"counts", fmt.Sprint(len(got.Backends), len(got.Models), len(got.Roles), len(got.Clients)), "1 3 4 3"},
 	}
 	for _, c := range checks {
@@ -160,7 +163,7 @@ var printedHash = regexp.MustCompile(`(?m)^  key = "(sha256:[0-9a-f]{64})"$`)
 // key new prints a key and the manifest line holding its hash, and the line really is that key's
 // hash: a line for some other value would leave the client refused with no clue why (D-012).
 func TestKeyNewPrintsAKeyAndItsHash(t *testing.T) {
-	for name, section := range map[string]string{"app-x": "[clients.app-x]", "admin": "[admin]"} {
+	for name, section := range map[string]string{"app-x": "[clients.app-x]", "admin": "[admin]", "viewer": "[viewer]"} {
 		code, stdout, stderr := runWith("key", "new", name)
 		if code != 0 {
 			t.Fatalf("%s: exit %d: %s", name, code, stderr)
@@ -220,6 +223,12 @@ func TestServeRefusesToStart(t *testing.T) {
 		{"an address with no port", []string{"serve", "-manifest", example, "-listen", "127.0.0.1:"}, 2, "names no port"},
 		{"a manifest with problems", []string{"serve", "-manifest", badManifest, "-listen", "127.0.0.1:0"}, 1, "manifest has"},
 		{"an address already taken", []string{"serve", "-manifest", example, "-listen", taken.Addr().String()}, 1, "address already in use"},
+		// The live view's address is held to the gateway's rules, is never the gateway's own,
+		// and one that cannot be taken stops the start (D-023).
+		{"a live view address with no host", []string{"serve", "-manifest", example, "-listen", "127.0.0.1:0", "-ui", ":0"}, 2, "-ui: -listen \":0\" names no host"},
+		{"a live view address with no port", []string{"serve", "-manifest", example, "-listen", "127.0.0.1:0", "-ui", "127.0.0.1:"}, 2, "names no port"},
+		{"the live view on the gateway's address", []string{"serve", "-manifest", example, "-listen", "127.0.0.1:7", "-ui", "127.0.0.1:7"}, 2, "-ui must be another address than -listen"},
+		{"a live view address already taken", []string{"serve", "-manifest", example, "-listen", "127.0.0.1:0", "-ui", taken.Addr().String()}, 1, "-ui: listen tcp"},
 		// The log's limits apply to a file only, and a file that cannot be kept stops the start
 		// (D-019): a gateway that could not record its requests is not run.
 		{"log limits with no log file", []string{"serve", "-manifest", example, "-listen", "127.0.0.1:0", "-log-mb", "5"}, 2, "need -log FILE"},
@@ -489,6 +498,147 @@ func TestServeWritesItsLogToAFileUnderItsCeiling(t *testing.T) {
 		var e struct{ Outcome string }
 		if err := json.Unmarshal([]byte(line), &e); err != nil || e.Outcome != "refused" {
 			t.Fatalf("log line %q is not a whole refused request", line)
+		}
+	}
+}
+
+// serve -ui answers the live view on an address of its own: the embedded page without a key, the
+// stream with the viewer key, and never the model API. A stop with a browser still watching ends
+// at once rather than after the whole grace time, since a stream never ends on its own (D-023).
+func TestServeServesTheLiveViewAndAStopEndsItsStreams(t *testing.T) {
+	oldSignals, oldGrace := stopSignals, stopGrace
+	t.Cleanup(func() { stopSignals, stopGrace = oldSignals, oldGrace })
+	signals := make(chan chan<- os.Signal, 1)
+	stopSignals = func(c chan<- os.Signal) { signals <- c }
+	// Long, so a stop held open by the stream shows as a stop that takes this long.
+	stopGrace = 10 * time.Second
+
+	viewer, viewerHash, err := keys.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, clientHash, _ := keys.New()
+	path := filepath.Join(t.TempDir(), "manifest.toml")
+	manifest := fmt.Sprintf(`[backends.local]
+kind = "openai"
+url  = "http://127.0.0.1:9/v1"
+
+[models.big]
+backend = "local"
+id      = "big-model"
+slots   = 1
+
+[roles.general]
+model = "big"
+
+[viewer]
+key = "%s"
+
+[clients.app-a]
+key    = "%s"
+weight = 1
+roles  = ["general"]
+`, viewerHash, clientHash)
+	if err := os.WriteFile(path, []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr syncBuffer
+	exit := make(chan int, 1)
+	go func() {
+		exit <- run([]string{"serve", "-manifest", path, "-listen", "127.0.0.1:0", "-ui", "127.0.0.1:0"}, &stdout, &stderr)
+	}()
+	var stop chan<- os.Signal
+	select {
+	case stop = <-signals:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("serve did not start: %s", stderr.String())
+	}
+	ui := regexp.MustCompile(`live view on (\S+)`).FindStringSubmatch(stderr.String())
+	if ui == nil {
+		t.Fatalf("no live view address in %q", stderr.String())
+	}
+	base := "http://" + ui[1]
+
+	page, err := http.Get(base + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(page.Body)
+	page.Body.Close()
+	if page.StatusCode != http.StatusOK || !strings.Contains(string(body), "<title>quartermaster</title>") {
+		t.Errorf("the page: %d %q", page.StatusCode, body)
+	}
+	models, err := http.Get(base + "/v1/models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	models.Body.Close()
+	if models.StatusCode != http.StatusNotFound {
+		t.Errorf("/v1/models on the live view: %d, want 404", models.StatusCode)
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, base+"/api/events", nil)
+	req.Header.Set("Authorization", "Bearer "+viewer)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	first, err := bufio.NewReader(resp.Body).ReadString('\n')
+	if resp.StatusCode != http.StatusOK || err != nil || !strings.Contains(first, `"type":"snapshot"`) {
+		t.Fatalf("the stream: %d %q %v", resp.StatusCode, first, err)
+	}
+
+	// The rest of the stream is read as the stop happens: a stream the gateway ended reads to a
+	// clean end, while one cut off with its connection reads as broken, which a browser shows as
+	// an error rather than a gateway going away.
+	rest := make(chan error, 1)
+	go func() {
+		_, err := io.ReadAll(resp.Body)
+		rest <- err
+	}()
+	stopped := time.Now()
+	stop <- os.Interrupt
+	select {
+	case code := <-exit:
+		if code != 0 {
+			t.Errorf("exit %d: %s", code, stderr.String())
+		}
+		// The live view's listener has uiGrace to close; a stop held for the whole grace time
+		// would take ten seconds.
+		if took := time.Since(stopped); took > uiGrace+2*time.Second {
+			t.Errorf("the stop took %v with a stream open", took)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("serve was still running 8 seconds after the stop, held by the live view's stream")
+	}
+	select {
+	case err := <-rest:
+		if err != nil {
+			t.Errorf("the stream did not end cleanly at the stop: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("the stream was still open after serve returned")
+	}
+}
+
+// The live view shows a short commit wherever one is known, and a release's version as it is.
+func TestDescribeBuild(t *testing.T) {
+	cases := []struct {
+		version, rev string
+		dirty        bool
+		want         string
+	}{
+		{"v0.0.0-20261209205805-809c52cd4a28+dirty", "809c52cd4a28ffff", true, "809c52c (changed)"},
+		{"(devel)", "809c52cd4a28ffff", false, "809c52c"},
+		{"v0.0.0-20261209205805-809c52cd4a28", "", false, "809c52c"},
+		{"v1.2.0", "", false, "v1.2.0"},
+		{"(devel)", "", false, "unknown"},
+		{"", "", false, "unknown"},
+	}
+	for _, c := range cases {
+		if got := describeBuild(c.version, c.rev, c.dirty); got != c.want {
+			t.Errorf("describeBuild(%q, %q, %v) = %q, want %q", c.version, c.rev, c.dirty, got, c.want)
 		}
 	}
 }

@@ -29,5 +29,37 @@ if [ -f go.mod ]; then
   go test ./... || fail=1
 fi
 
+if [ -f ui/package.json ]; then
+  # The live view's page (D-023): its own checks, then a fresh build compared with the one
+  # committed in internal/webui/dist, which is what the binary embeds. A change to the page that
+  # was not built, or a build edited by hand, fails here.
+  step "the live view: format, types, lint, tests, and the committed build matches its source"
+  if [ ! -d ui/node_modules ]; then
+    echo "  FAIL  run: (cd ui && npm ci)"; fail=1
+  else
+    # A TypeScript 6 package elsewhere in the tree can put its own tsc first, so the compiler is
+    # run by its path and its version is checked.
+    if ! node ui/node_modules/typescript/bin/tsc --version | grep -q '^Version 7\.'; then
+      echo "  FAIL  the compiler is not TypeScript 7"; fail=1
+    fi
+    (cd ui && npx --no-install prettier --check . >/dev/null) || { echo "  FAIL  prettier: run (cd ui && npm run format)"; fail=1; }
+    (cd ui && npm run -s typecheck) || fail=1
+    (cd ui && npm run -s lint) || fail=1
+    (cd ui && npx --no-install vitest run --reporter=dot >/dev/null 2>&1) || { (cd ui && npx --no-install vitest run); fail=1; }
+    built="$(mktemp -d)"
+    if (cd ui && npx --no-install vite build --outDir "$built" --emptyOutDir --logLevel error); then
+      if ! diff -r "$built" internal/webui/dist >/dev/null; then
+        echo "  FAIL  internal/webui/dist is not the build of ui/: run (cd ui && npm run build)"
+        diff -r "$built" internal/webui/dist | head -5
+        fail=1
+      fi
+    else
+      fail=1
+    fi
+    rm -rf "$built"
+    [ "$fail" -eq 0 ] && echo "  ok"
+  fi
+fi
+
 [ "$fail" -eq 0 ] && echo "verify: passed" || echo "verify: FAILED"
 exit "$fail"

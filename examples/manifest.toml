@@ -58,6 +58,11 @@ model = "embedder"
 [admin]
 key = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
 
+# Optional: the viewer key's hash, for watching the live view and nothing else. It cannot send a
+# request or pause the gateway. Make one with: quartermaster key new viewer
+[viewer]
+key = "sha256:0000000000000000000000000000000000000000000000000000000000000005"
+
 # A client is a program that sends requests. key is the hash 'quartermaster key new NAME' prints,
 # never the key itself. When the machine is busy, slot time divides by weight.
 [clients.app-a]

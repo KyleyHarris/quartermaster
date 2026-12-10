@@ -31,6 +31,18 @@ case "${port}" in
     exit 1
     ;;
 esac
+# The live view's port, beside the gateway's (D-023): ENGINEROOM_PORT_UI, or the slot's "ui".
+# A slot that names none runs the gateway without its live view, and says so.
+ui_port="${ENGINEROOM_PORT_UI:-$(engineroom slot get ui 2>/dev/null)}"
+ui_args=()
+case "${ui_port}" in
+  "") echo "No port for the live view in this slot (ui): the gateway runs without it." >&2 ;;
+  *[!0-9]*)
+    echo "The live view's port is not a number: ${ui_port}" >&2
+    exit 1
+    ;;
+  *) ui_args=(-ui "127.0.0.1:${ui_port}") ;;
+esac
 manifest="${QUARTERMASTER_MANIFEST:-.engineroom/local/manifest.toml}"
 if [ ! -f "${manifest}" ]; then
   echo "No manifest at ${manifest}. Copy examples/manifest.toml there, point its backend at your model server, and put in key lines made with 'go run ./cmd/quartermaster key new <name>'. Or name another file with QUARTERMASTER_MANIFEST." >&2
@@ -57,4 +69,5 @@ go build -o "${bin}" ./cmd/quartermaster || exit 1
 echo "+ quartermaster check -manifest ${manifest}"
 "${bin}" check -manifest "${manifest}" || exit 1
 
-start gateway "${port}" "http://127.0.0.1:${port}/healthz" . -- "${bin}" serve -manifest "${manifest}" -listen "127.0.0.1:${port}"
+start gateway "${port}" "http://127.0.0.1:${port}/healthz" . -- "${bin}" serve -manifest "${manifest}" -listen "127.0.0.1:${port}" "${ui_args[@]}"
+if [ -n "${ui_port}" ]; then echo "The live view: http://127.0.0.1:${ui_port}/ (sign in with the viewer or admin key in .engineroom/local/dev-keys)"; fi

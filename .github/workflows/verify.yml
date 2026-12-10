@@ -14,4 +14,12 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      # The live view's page is checked and rebuilt by the gate, with the Node ui/.nvmrc names.
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: ui/.nvmrc
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci
+        working-directory: ui
       - run: bash scripts/verify.sh
