@@ -33,7 +33,7 @@ if [ -f ui/package.json ]; then
   # The live view's page (D-023): its own checks, then a fresh build compared with the one
   # committed in internal/webui/dist, which is what the binary embeds. A change to the page that
   # was not built, or a build edited by hand, fails here.
-  step "the live view: format, types, lint, tests, and the committed build matches its source"
+  step "the live view and the help site: format, types, lint, tests, and the committed build matches its source"
   if [ ! -d ui/node_modules ]; then
     echo "  FAIL  run: (cd ui && npm ci)"; fail=1
   else
@@ -57,6 +57,8 @@ if [ -f ui/package.json ]; then
       fail=1
     fi
     rm -rf "$built"
+    # The help site (D-024) is plain HTML and CSS, checked for format with the page's prettier.
+    (cd ui && npx --no-install prettier --check ../site >/dev/null) || { echo "  FAIL  prettier: run (cd ui && npx prettier --write ../site)"; fail=1; }
     [ "$fail" -eq 0 ] && echo "  ok"
   fi
 fi
