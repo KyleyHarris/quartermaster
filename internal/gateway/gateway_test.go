@@ -66,6 +66,16 @@ func (h *harness) logged(n int) []map[string]any {
 	return h.log.entries(h.t)
 }
 
+// count tallies the values one field takes across log entries. Entries are counted rather than
+// read in order, since each is written as its handler ends and two can land in either order.
+func count(entries []map[string]any, field string) map[any]int {
+	n := map[any]int{}
+	for _, e := range entries {
+		n[e[field]]++
+	}
+	return n
+}
+
 // seenRequest is what the fake backend received.
 type seenRequest struct {
 	path, query string
@@ -290,6 +300,14 @@ func TestRequestsWithoutAClientKeyAreRefused(t *testing.T) {
 	if n := h.back.calls.Load(); n != 0 {
 		t.Errorf("the backend was called %d times for refused requests", n)
 	}
+	// The log says which fault each was: no key, or a key the gateway does not know.
+	entries := h.logged(len(cases))
+	if got := count(entries, "reason"); got["missing_key"] != 3 || got["unknown_key"] != 2 || len(got) != 2 {
+		t.Errorf("logged reasons %v, want three missing_key and two unknown_key", got)
+	}
+	if got := count(entries, "client"); got[""] != len(cases) {
+		t.Errorf("logged clients %v, want none: no request was identified", got)
+	}
 }
 
 // A role that does not exist gets the same refusal as one the client may not use, so a client
@@ -310,6 +328,9 @@ func TestRoleNotAllowedAndRoleUnknownLookTheSame(t *testing.T) {
 	for _, e := range h.logged(2) {
 		if e["role"] != "" {
 			t.Errorf("a refused role was logged: %v", e)
+		}
+		if e["reason"] != "role_not_allowed" || e["client"] != "app-b" {
+			t.Errorf("a refused role was logged as %v, want app-b and role_not_allowed", e)
 		}
 	}
 }
@@ -334,6 +355,9 @@ func TestMalformedRequestsAreRefused(t *testing.T) {
 	if n := h.back.calls.Load(); n != 0 {
 		t.Errorf("the backend was called %d times", n)
 	}
+	if got := count(h.logged(7), "reason"); got["bad_request"] != 7 {
+		t.Errorf("logged reasons %v, want seven bad_request", got)
+	}
 }
 
 // A request over the size limit is refused with 413, so one request cannot take the machine's
@@ -351,6 +375,10 @@ func TestRequestSizeLimit(t *testing.T) {
 	}
 	if n := h.back.calls.Load(); n != 1 {
 		t.Errorf("the backend was called %d times, want 1", n)
+	}
+	// The one served has no reason; only the gateway's own refusals carry one.
+	if got := count(h.logged(2), "reason"); got[""] != 1 || got["request_too_large"] != 1 {
+		t.Errorf("logged reasons %v, want one empty and one request_too_large", got)
 	}
 }
 
@@ -551,7 +579,7 @@ func TestAnUnreachableBackendGives502(t *testing.T) {
 	if status != http.StatusBadGateway || errorCode(t, body) != "backend_unreachable" {
 		t.Errorf("got %d %s, want 502 backend_unreachable", status, body)
 	}
-	if e := h.logged(1)[0]; e["outcome"] != "backend_unreachable" {
+	if e := h.logged(1)[0]; e["outcome"] != "backend_unreachable" || e["reason"] != "backend_unreachable" {
 		t.Errorf("log entry %v", e)
 	}
 }
@@ -820,6 +848,29 @@ func TestModelsListsOnlyTheClientsRoles(t *testing.T) {
 	if resp2.StatusCode != http.StatusUnauthorized {
 		t.Errorf("models with no key: %d", resp2.StatusCode)
 	}
+	// Both are logged: a served listing shows a client is set up and can reach the gateway, and
+	// a refused one says why. The refused one has no path, as no refused request does.
+	entries := h.logged(2)
+	byOutcome := map[any]map[string]any{}
+	for _, e := range entries {
+		byOutcome[e["outcome"]] = e
+	}
+	wants := map[string]map[string]any{
+		"served":  {"status": float64(200), "client": "app-a", "path": "/v1/models", "reason": ""},
+		"refused": {"status": float64(401), "client": "", "path": "", "reason": "missing_key"},
+	}
+	for outcome, want := range wants {
+		e, ok := byOutcome[outcome]
+		if !ok {
+			t.Errorf("no %s listing was logged: %v", outcome, entries)
+			continue
+		}
+		for k, v := range want {
+			if e[k] != v {
+				t.Errorf("%s listing logged %s = %v, want %v", outcome, k, e[k], v)
+			}
+		}
+	}
 }
 
 // The health check answers without a key, so a start script can wait for the gateway.
@@ -1049,6 +1100,10 @@ func TestAClientOverItsWaitingLimitIsRefused(t *testing.T) {
 			t.Errorf("got %d", s)
 		}
 	}
+	// Seven requests: the one refused is logged with the reason app-b was sent.
+	if got := count(h.logged(7), "reason"); got["queue_full"] != 1 || got[""] != 6 {
+		t.Errorf("logged reasons %v, want one queue_full and six empty", got)
+	}
 }
 
 // within receives from ch, or fails the test when nothing comes in time.
@@ -1118,6 +1173,9 @@ func TestStopRefusesWaitingAndFinishesRunning(t *testing.T) {
 	}
 	if outcomes["stopped_waiting"] != 3 || outcomes["served"] != 1 {
 		t.Errorf("log outcomes %v, want three stopped_waiting and one served", outcomes)
+	}
+	if got := count(h.logged(4), "reason"); got["stopping"] != 3 || got[""] != 1 {
+		t.Errorf("logged reasons %v, want three stopping and one empty", got)
 	}
 }
 

@@ -544,3 +544,24 @@ already granted cannot be taken back, and nothing here tries to.
 It is no longer an open source licence in the Open Source Initiative's sense; the repository
 calls it source available.
 
+## D-022 The log says why a request was refused, and records the list of models
+
+**Status:** Decided, 2026-12-10.
+
+Two gaps in the request log left questions it should answer. A refusal was logged as `refused`
+with its status alone, so a 401 could not say whether the client sent no key or a key the gateway
+does not know: two different faults, put right in different places. And a served list of models
+wrote no line at all, so a client that asked for the list on starting left no sign that it was set
+up and could reach the gateway.
+
+- **Each request's line has a `reason`:** the error code the client was sent whenever the gateway
+  refused or failed the request itself, and empty when it was passed to the backend. It is one of
+  the gateway's own fixed codes, never text the caller chose, so it is logged before the client is
+  known as well as after, unlike the path and the role.
+- **A list of models is logged whether it is served or refused,** with the client and the path when
+  served, as a request for a model is. It is counted among the requests being handled, so its line
+  is written before the process exits.
+- **Considered: logging only refused listings, as before.** Lost because the served listing is the
+  one that shows a client is set up; the refused one shows only that something knocked.
+- **Considered: a separate field for each kind of fault.** Lost because the client already gets one
+  code naming its refusal, and the log saying the same code is what lets the two be matched.
