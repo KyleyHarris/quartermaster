@@ -192,29 +192,36 @@ func bearer(r *http.Request) string {
 
 // identify finds the client a request belongs to. A request with no key, or a key the manifest
 // does not hold, is refused: it is never served as some default client, because the key is how
-// the gateway knows whose share a request uses (D-012).
-func (g *Gateway) identify(w http.ResponseWriter, r *http.Request) (client string, ok bool) {
+// the gateway knows whose share a request uses (D-012). On a refusal it returns the code the
+// client was sent, so the log can say which of the two it was: a client sending no key and a
+// client sending the wrong one are different faults to put right.
+func (g *Gateway) identify(w http.ResponseWriter, r *http.Request) (client, refusal string, ok bool) {
 	key := bearer(r)
 	if key == "" {
 		writeError(w, http.StatusUnauthorized, "authentication_error", "missing_key",
 			"send the client key as a bearer token in the Authorization header")
-		return "", false
+		return "", "missing_key", false
 	}
 	client, ok = g.byKey[keys.Hash(key)]
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "authentication_error", "unknown_key", "the key is not one this gateway knows")
-		return "", false
+		return "", "unknown_key", false
 	}
-	return client, true
+	return client, "", true
 }
 
 // models lists the roles the client may ask for, in the shape an OpenAI-style client expects
 // from its list of models. It names roles only, since a role is what a client asks for (D-002).
 // It hides nothing: an answer passes on the backend's own model field unchanged.
+// A listing is logged whether it is served or refused, because a client asking for the list is
+// often the first sign that it is set up and can reach the gateway.
 func (g *Gateway) models(w http.ResponseWriter, r *http.Request) {
-	client, ok := g.identify(w, r)
+	// Counted like a request for a model, so its log line is written before the process exits.
+	g.active.Add(1)
+	defer g.active.Add(-1)
+	client, refusal, ok := g.identify(w, r)
 	if !ok {
-		g.record(r, entry{outcome: "refused", status: http.StatusUnauthorized})
+		g.record(r, entry{outcome: "refused", status: http.StatusUnauthorized, reason: refusal})
 		return
 	}
 	roles := make([]string, 0, len(g.m.Clients[client].Roles))
@@ -227,6 +234,8 @@ func (g *Gateway) models(w http.ResponseWriter, r *http.Request) {
 		data = append(data, map[string]string{"id": role, "object": "model", "owned_by": "quartermaster"})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
+	// The path is the route's own, fixed by the mux, so it is not text the caller chose.
+	g.record(r, entry{outcome: "served", status: http.StatusOK, path: r.URL.Path, client: client})
 }
 
 // entry is one line of the log: who, which role, where it ran, how long it waited and ran, and
@@ -238,13 +247,18 @@ type entry struct {
 	client, role, backend, model string
 	outcome                      string
 	status                       int
-	wait, run                    time.Duration
-	tok                          tokens
+	// reason is the error code the client was sent when the gateway itself refused or failed
+	// the request (missing_key, unknown_key, role_not_allowed, queue_full, stopping, ...), and
+	// empty otherwise. It is one of the gateway's own fixed codes, never text from the caller,
+	// so it is logged for every refusal, before the client is known as well as after.
+	reason    string
+	wait, run time.Duration
+	tok       tokens
 }
 
 func (g *Gateway) record(r *http.Request, e entry) {
 	attrs := []any{
-		"outcome", e.outcome, "status", e.status, "path", e.path,
+		"outcome", e.outcome, "status", e.status, "reason", e.reason, "path", e.path,
 		"client", e.client, "role", e.role, "backend", e.backend, "model", e.model,
 		"wait_ms", e.wait.Milliseconds(), "run_ms", e.run.Milliseconds(),
 	}
@@ -264,15 +278,17 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request) {
 	defer g.active.Add(-1)
 	e := entry{outcome: "refused"}
 	defer func() { g.record(r, e) }()
+	// Every refusal the gateway answers itself goes through here, so the log's reason is always
+	// the code the client was sent.
 	refuse := func(status int, kind, code, message string) {
-		e.status = status
+		e.status, e.reason = status, code
 		writeError(w, status, kind, code, message)
 	}
 
 	// 1. Identify.
-	client, ok := g.identify(w, r)
+	client, refusal, ok := g.identify(w, r)
 	if !ok {
-		e.status = http.StatusUnauthorized
+		e.status, e.reason = http.StatusUnauthorized, refusal
 		return
 	}
 	e.client = client

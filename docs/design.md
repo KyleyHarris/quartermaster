@@ -193,8 +193,12 @@ are recorded in D-017.
   file, kept under a ceiling of 40 MiB by default (D-019): `outcome` (`served`,
   `refused`, `gave_up_waiting`, `client_left`, `stopped_waiting`, `cut_off_by_stop`,
   `backend_unreachable` or `backend_broke_off`),
-  `status`, `path`, `client`, `role`, `backend`, `model`, `wait_ms`, `run_ms`, and
-  `prompt_tokens` and `completion_tokens` when the answer reported them (D-016). The role and
+  `status`, `reason`, `path`, `client`, `role`, `backend`, `model`, `wait_ms`, `run_ms`, and
+  `prompt_tokens` and `completion_tokens` when the answer reported them (D-016). `reason` is the
+  error code the client was sent when the gateway refused or failed the request itself
+  (`missing_key`, `unknown_key`, `role_not_allowed`, `bad_request`, `request_too_large`,
+  `queue_full`, `stopping`, `backend_unreachable`, `internal_error`), and empty otherwise (D-022).
+  The list of models is logged too, served or refused. The role and
   the path are written only once the client is known to be allowed the role, so the log holds
   nothing a caller typed freely: a refused request is logged with neither. An authorised
   client's path is logged. There is no field for text.
