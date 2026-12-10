@@ -609,3 +609,30 @@ other machines on a private network.
 - **Considered: polling a status route instead of a stream.** Lost because requests that start
   and finish between two polls would never be seen, and the live slots would move in jumps.
 
+## D-024 A help site on GitHub Pages, in plain HTML
+
+**Status:** Decided, 2026-12-10.
+
+Someone who hears of the gateway needs to learn what it does and how to start, without reading
+the design. The site in `site/` explains it: the problem, the path of a request, shares, roles
+and grades, keys, the live view, getting started and the licence. It describes only what is
+built, and calls what is planned planned.
+
+- **Plain HTML and CSS, no script and no build,** published from `site/` to GitHub Pages by
+  `.github/workflows/pages.yml` when main changes it. The gate checks its format with prettier.
+  It loads nothing from anywhere else.
+- **Considered: a static site generator.** Lost because one page needs no templates, and a
+  generator is a second toolchain to keep at the floor.
+- **Considered: the README alone.** Lost because the README is for someone working on the code;
+  the site is for someone deciding whether to use it.
+
+## D-025 main changes only through pull requests that pass the gate
+
+**Status:** Decided, 2026-12-10.
+
+With the gateway, its licence, its live view and its site published, main is protected: every
+change reaches it through a pull request whose `verify` check passed, merged with a merge commit.
+Nobody pushes to main directly, the administrator included, and main cannot be force-pushed or
+deleted. No approving review is required, because one person maintains it; the check is the
+gate.
+

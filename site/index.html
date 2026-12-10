@@ -1,0 +1,388 @@
+<!doctype html>
+<!--
+  The public help site (D-024): how quartermaster works and how to start using it, for someone
+  who has never seen it. It describes only what is built; what is planned is called planned.
+  Plain HTML and CSS with no script, served by GitHub Pages from this folder
+  (.github/workflows/pages.yml).
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>quartermaster: share one machine's local models fairly</title>
+    <meta
+      name="description"
+      content="A small gateway that shares one machine's local language models fairly between the programs that use them, by weighted shares."
+    />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header class="top">
+      <nav aria-label="Sections">
+        <a class="brand" href="#">quartermaster</a>
+        <a href="#how">How it works</a>
+        <a href="#shares">Shares</a>
+        <a href="#roles">Roles</a>
+        <a href="#live">Live view</a>
+        <a href="#start">Get started</a>
+        <a href="#licence">Licence</a>
+        <a href="https://github.com/KyleyHarris/quartermaster">GitHub</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hero">
+        <h1>Share one machine's local models fairly between the programs that use them.</h1>
+        <p class="lede">
+          quartermaster is a small gateway that sits in front of your model server. Each program
+          gets its own key and a weight. When the machine is busy, slot time is divided by those
+          weights, so a busy batch job cannot lock out the program you are waiting on.
+        </p>
+        <p class="actions">
+          <a class="button" href="#start">Get started</a>
+          <a class="button quiet" href="https://github.com/KyleyHarris/quartermaster">Source</a>
+        </p>
+      </section>
+
+      <section id="problem">
+        <h2>The problem it solves</h2>
+        <p>
+          A machine that runs local language models can only run a few requests on each model at
+          once: it has a few <em>slots</em>. Sooner or later more than one program wants them: an
+          assistant you are talking to, an importer working through a backlog, a script embedding
+          documents overnight. Whoever asks first and most gets everything, and the rest wait.
+        </p>
+        <p>
+          quartermaster decides who goes next. Programs change only two things to use it: the
+          address they call, and the key they send. Everything else is the ordinary OpenAI-style API
+          they already speak.
+        </p>
+      </section>
+
+      <section id="how">
+        <h2>How it works</h2>
+        <figure class="diagram">
+          <svg
+            viewBox="0 0 720 220"
+            role="img"
+            aria-labelledby="diagram-title"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <title id="diagram-title">
+              Three programs send requests to quartermaster, which shares the slots of each model on
+              the model server between them.
+            </title>
+            <defs>
+              <marker
+                id="arrow"
+                viewBox="0 0 10 10"
+                refX="9"
+                refY="5"
+                markerWidth="7"
+                markerHeight="7"
+                orient="auto"
+              >
+                <path d="M0,0 L10,5 L0,10 z" class="arrowhead" />
+              </marker>
+            </defs>
+            <g class="node client">
+              <rect x="10" y="20" width="160" height="44" rx="8" />
+              <text x="90" y="47">app-a · weight 6</text>
+            </g>
+            <g class="node client">
+              <rect x="10" y="88" width="160" height="44" rx="8" />
+              <text x="90" y="115">app-b · weight 3</text>
+            </g>
+            <g class="node client">
+              <rect x="10" y="156" width="160" height="44" rx="8" />
+              <text x="90" y="183">scripts · weight 1</text>
+            </g>
+            <path class="edge" d="M170,42 C220,42 220,110 268,110" marker-end="url(#arrow)" />
+            <path class="edge" d="M170,110 L268,110" marker-end="url(#arrow)" />
+            <path class="edge" d="M170,178 C220,178 220,110 268,110" marker-end="url(#arrow)" />
+            <g class="node gateway">
+              <rect x="270" y="70" width="180" height="80" rx="10" />
+              <text x="360" y="104">quartermaster</text>
+              <text x="360" y="126" class="small">keys · roles · shares · log</text>
+            </g>
+            <path class="edge" d="M450,96 C490,96 490,58 538,58" marker-end="url(#arrow)" />
+            <path class="edge" d="M450,124 C490,124 490,162 538,162" marker-end="url(#arrow)" />
+            <g class="node model">
+              <rect x="540" y="30" width="170" height="56" rx="8" />
+              <text x="625" y="54">big model</text>
+              <text x="625" y="74" class="small">4 slots</text>
+            </g>
+            <g class="node model">
+              <rect x="540" y="134" width="170" height="56" rx="8" />
+              <text x="625" y="158">small model</text>
+              <text x="625" y="178" class="small">4 slots</text>
+            </g>
+          </svg>
+        </figure>
+        <p>Every request takes the same path through the gateway:</p>
+        <ol class="steps">
+          <li>
+            <strong>Identify.</strong> The request's key names the program sending it. A missing or
+            unknown key is refused.
+          </li>
+          <li>
+            <strong>Authorise.</strong> The program asks for a <em>role</em>, such as
+            <code>general</code> or <code>fast</code>, and the role must be one it is allowed.
+          </li>
+          <li>
+            <strong>Resolve.</strong> The manifest maps the role to a model and the settings it runs
+            with. Those settings fill in what the request left out and never replace what it set.
+          </li>
+          <li>
+            <strong>Wait or run.</strong> If the model has a free slot, the request runs. If not, it
+            waits, and the next free slot goes to the program furthest behind its share.
+          </li>
+          <li>
+            <strong>Record.</strong> One log line says who asked, for which role, how long it waited
+            and ran, and how many tokens it used. The text of requests and answers is never logged.
+          </li>
+        </ol>
+        <p>
+          The answer comes back exactly as the model server sent it, streaming included. The gateway
+          never reads a request to decide what it is for: it knows who is asking and for which role,
+          and nothing about the work.
+        </p>
+      </section>
+
+      <section id="shares">
+        <h2>Fair shares</h2>
+        <p>
+          Each model keeps a count of the slot time each program has used, scaled by the program's
+          weight. When a slot frees, it goes to the waiting program with the lowest count.
+        </p>
+        <div class="shares" aria-label="Weights 6, 3 and 1 give 60, 30 and 10 percent">
+          <div class="bar a"><span>app-a · 60%</span></div>
+          <div class="bar b"><span>app-b · 30%</span></div>
+          <div class="bar c"><span>10%</span></div>
+        </div>
+        <ul>
+          <li>
+            With weights 6, 3 and 1 and all three waiting, slot time divides 60%, 30% and 10%.
+          </li>
+          <li>If only the weight-1 program has work, it has every slot. Nothing sits idle.</li>
+          <li>
+            A program that was idle does not save up credit: when it comes back, it starts level
+            with the others.
+          </li>
+          <li>A low weight is slower when the machine is busy, and is never locked out.</li>
+          <li>
+            Each program has a limit on how much it may have waiting. Past it, a request is refused
+            with <code>429</code> and a <code>Retry-After</code>, rather than piling up memory.
+          </li>
+          <li>
+            A pause switch stops new work starting, for times you need the machine for something
+            else. Waiting requests stay queued and running ones finish.
+          </li>
+        </ul>
+      </section>
+
+      <section id="roles">
+        <h2>Roles, grades and models</h2>
+        <p>
+          A program never names a model. It asks for a role in the request's
+          <code>model</code> field, and the manifest says what serves that role today. Swap the
+          model behind a role and every program using it moves, with no change to any of them.
+        </p>
+        <dl class="terms">
+          <dt>Model</dt>
+          <dd>A loaded model on a backend, with the number of slots it runs at once.</dd>
+          <dt>Grade</dt>
+          <dd>
+            A model and the settings it runs with: a small model, or a big one with its reasoning
+            off or on. You choose the names and how many there are.
+          </dd>
+          <dt>Role</dt>
+          <dd>What a program asks for. It names a grade or a model, with defaults of its own.</dd>
+          <dt>Client</dt>
+          <dd>A program, with a key, a weight and the roles it may use.</dd>
+        </dl>
+        <p>All of it lives in one TOML file, the manifest:</p>
+        <pre><code>[backends.local]
+kind = "openai"
+url  = "http://127.0.0.1:1234/v1"
+
+[models.big]
+backend = "local"
+id      = "big-model"
+slots   = 4
+
+[grades.medium]
+model    = "big"
+defaults = { reasoning_effort = "none" }
+
+[roles.general]
+grade = "medium"
+
+[clients.app-a]
+key    = "sha256:..."   # the hash of its key, never the key
+weight = 6
+roles  = ["general"]</code></pre>
+        <p>
+          The full example, with every setting explained, is
+          <a href="https://github.com/KyleyHarris/quartermaster/blob/main/examples/manifest.toml"
+            ><code>examples/manifest.toml</code></a
+          >.
+        </p>
+      </section>
+
+      <section id="keys">
+        <h2>Keys</h2>
+        <p>
+          <code>quartermaster key new NAME</code> makes a key, shows it once, and prints the line
+          for the manifest. The manifest holds only a hash of each key, so the file is safe to keep
+          with the rest of your machine's setup.
+        </p>
+        <ul>
+          <li>
+            <strong>A client key</strong> for each program: it may send requests for its roles.
+          </li>
+          <li><strong>The administration key</strong> may pause and resume the gateway.</li>
+          <li>
+            <strong>The viewer key</strong> may watch the live view and do nothing else. A client's
+            key cannot watch.
+          </li>
+        </ul>
+      </section>
+
+      <section id="live">
+        <h2>The live view</h2>
+        <p>
+          Start the gateway with <code>-ui</code> and it also serves a page that shows it working:
+          who is talking to it, what is waiting and running on each model's slots, how long things
+          take by role, each program's share of slot time against its weight, and the log as it
+          happens.
+        </p>
+        <ul>
+          <li>
+            It answers on an address of its own, which never serves the model API. You can open the
+            view to your other machines, over a private network for example, while the models stay
+            reachable only from this one.
+          </li>
+          <li>
+            Sign in with the viewer key, or with the administration key to pause and resume from the
+            page.
+          </li>
+          <li>
+            It shows what the log holds, live: never the text of a request or an answer. The page
+            loads nothing from anywhere else.
+          </li>
+        </ul>
+      </section>
+
+      <section id="start">
+        <h2>Get started</h2>
+        <p>
+          You need Go 1.27 or later and an OpenAI-style model server on the machine, such as a local
+          model app's built-in server.
+        </p>
+        <ol class="steps">
+          <li>
+            <strong>Install it.</strong>
+            <pre><code>go install github.com/KyleyHarris/quartermaster/cmd/quartermaster@latest</code></pre>
+          </li>
+          <li>
+            <strong>Make keys.</strong> One for each program, and the administration and viewer
+            keys. Keep each key somewhere safe; put the printed lines in your manifest.
+            <pre><code>quartermaster key new app-a
+quartermaster key new admin
+quartermaster key new viewer</code></pre>
+          </li>
+          <li>
+            <strong>Write the manifest</strong>, starting from the example, and check it. The check
+            says what the manifest defines, or exactly what is wrong.
+            <pre><code>quartermaster check -manifest manifest.toml</code></pre>
+          </li>
+          <li>
+            <strong>Run it.</strong> The log is one JSON line a request; with
+            <code>-log FILE</code> it goes to a file kept under 40 MiB.
+            <pre><code>quartermaster serve -manifest manifest.toml \
+  -listen 127.0.0.1:8100 -ui 127.0.0.1:8101 -log gateway.log</code></pre>
+          </li>
+          <li>
+            <strong>Point a program at it.</strong> Use <code>http://127.0.0.1:8100/v1</code> as the
+            OpenAI base address, its key as the API key, and a role as the model.
+            <pre><code>curl http://127.0.0.1:8100/v1/chat/completions \
+  -H "Authorization: Bearer $APP_A_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "general", "messages": [{"role": "user", "content": "Hello"}]}'</code></pre>
+          </li>
+          <li>
+            <strong>Watch it</strong> at <code>http://127.0.0.1:8101/</code>, signed in with the
+            viewer key.
+          </li>
+        </ol>
+        <p>
+          Refusals use the error shape OpenAI-style clients already read, with a code saying why:
+          <code>unknown_key</code>, <code>role_not_allowed</code>, <code>queue_full</code> and so
+          on. The full list of routes, codes and log fields is in the
+          <a href="https://github.com/KyleyHarris/quartermaster/blob/main/docs/design.md">design</a
+          >.
+        </p>
+      </section>
+
+      <section id="status">
+        <h2>Status</h2>
+        <p>
+          The local gateway is built: keys, roles and grades, weighted shares, waiting limits, the
+          pause switch, the request log and the live view. It has not had a numbered release yet.
+        </p>
+        <p>
+          Planned next: roles served by cloud models, for the programs the manifest allows. Every
+          decision so far, with the options weighed, is in
+          <a href="https://github.com/KyleyHarris/quartermaster/blob/main/docs/decisions.md"
+            >the decision record</a
+          >.
+        </p>
+      </section>
+
+      <section id="never">
+        <h2>What it never does</h2>
+        <ul>
+          <li>It never reads a request to decide what the request is for.</li>
+          <li>It never logs the text of a request or an answer.</li>
+          <li>It does not load or unload models; your model server does that.</li>
+          <li>It does not listen beyond the machine unless you tell it to.</li>
+        </ul>
+      </section>
+
+      <section id="licence">
+        <h2>Licence</h2>
+        <p>
+          quartermaster is free where people cannot be expected to pay, and asks those who can to
+          pay. It is source available, under your choice of two licences:
+        </p>
+        <ul>
+          <li>
+            <strong>PolyForm Noncommercial 1.0.0:</strong> personal use, and use by charities,
+            schools, public research, health and safety, and government organisations.
+          </li>
+          <li>
+            <strong>PolyForm Small Business 1.0.0:</strong> use by a business with fewer than 100
+            people and less than one million US dollars of revenue a year.
+          </li>
+        </ul>
+        <p>
+          A larger company needs a commercial licence:
+          <a href="https://github.com/KyleyHarris/quartermaster/issues">open an issue</a> to ask for
+          one. See
+          <a href="https://github.com/KyleyHarris/quartermaster/blob/main/LICENSE"
+            ><code>LICENSE</code></a
+          >
+          for the exact terms.
+        </p>
+      </section>
+    </main>
+
+    <footer>
+      <p>
+        quartermaster ·
+        <a href="https://github.com/KyleyHarris/quartermaster">source on GitHub</a>
+      </p>
+    </footer>
+  </body>
+</html>

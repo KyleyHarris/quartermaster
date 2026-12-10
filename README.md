@@ -2,6 +2,8 @@
 
 A small gateway that shares one machine's local models fairly between the programs that use them.
 
+How it works and how to start: https://kyleyharris.github.io/quartermaster/
+
 **Status: the local gateway is built and not yet released.** It serves local models by weighted
 shares, with client keys, local grades, the pause switch and a live view in the browser. Cloud
 requests come next (D-010).
@@ -71,6 +73,9 @@ build of the source.
 With engineroom, `.engineroom/up` builds and runs this checkout's gateway on its slot's port, with
 its live view on the slot's `ui` port, and `.engineroom/down` stops it. The manifest it serves is your own, kept out of git at
 `.engineroom/local/manifest.toml` (or wherever `QUARTERMASTER_MANIFEST` says).
+
+Changes reach main only through a pull request whose `verify` check passed (D-025). The help
+site is `site/`, published to GitHub Pages when main changes it (D-024).
 
 This repository is public. Nothing personal may enter it: `scripts/check-personal.sh` refuses
 home paths, private host names, addresses, email addresses and credentials, at commit, at push

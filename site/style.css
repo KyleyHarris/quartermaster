@@ -1,0 +1,298 @@
+/*
+  The help site's look (D-024): the machine's own fonts, a light page that turns dark with the
+  reader's system setting, and the live view's amber as the one accent. Nothing is loaded from
+  anywhere else.
+*/
+
+:root {
+  color-scheme: light dark;
+  --bg: #fbfaf7;
+  --fg: #1d2127;
+  --muted: #5a6370;
+  --line: #e3e0d8;
+  --panel: #f3f1ec;
+  --accent: #b7791f;
+  --accent-ink: #ffffff;
+  --a: #2f7fb5;
+  --b: #3f9a6b;
+  --c: #b7791f;
+  --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111317;
+    --fg: #e6e8ec;
+    --muted: #98a1ae;
+    --line: #2a2e35;
+    --panel: #171a1f;
+    --accent: #e6a23c;
+    --accent-ink: #111317;
+    --a: #5aa9df;
+    --b: #5cc28e;
+    --c: #e6a23c;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font:
+    17px/1.6 system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+}
+
+a {
+  color: var(--accent);
+}
+
+/* The section links stay in view, so a reader can jump between sections from anywhere. */
+.top {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+
+.top nav {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 0.7rem 1.25rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.1rem;
+  font-size: 0.92rem;
+}
+
+.top nav a {
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.top nav a:hover {
+  color: var(--fg);
+}
+
+.top nav .brand {
+  color: var(--fg);
+  font-weight: 700;
+  margin-right: auto;
+}
+
+main {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 0 1.25rem 3rem;
+}
+
+section {
+  padding-top: 2.5rem;
+  scroll-margin-top: 3.5rem;
+}
+
+h1 {
+  font-size: clamp(1.9rem, 4.5vw, 2.8rem);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  margin: 0 0 1rem;
+}
+
+h2 {
+  font-size: 1.45rem;
+  margin: 0 0 0.8rem;
+  letter-spacing: -0.01em;
+}
+
+.hero {
+  padding-top: 3.5rem;
+}
+
+.lede {
+  font-size: 1.15rem;
+  color: var(--muted);
+  max-width: 40em;
+}
+
+.actions {
+  display: flex;
+  gap: 0.75rem;
+  margin-top: 1.5rem;
+}
+
+.button {
+  display: inline-block;
+  padding: 0.6rem 1.2rem;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.button.quiet {
+  background: transparent;
+  color: var(--fg);
+  border: 1px solid var(--line);
+}
+
+code {
+  font-family: var(--mono);
+  font-size: 0.88em;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0.05em 0.3em;
+}
+
+pre {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.9rem 1rem;
+  overflow-x: auto;
+  line-height: 1.45;
+}
+
+pre code {
+  background: none;
+  border: 0;
+  padding: 0;
+  font-size: 0.86rem;
+}
+
+.steps {
+  padding-left: 1.3rem;
+}
+
+.steps li {
+  margin-bottom: 0.6rem;
+}
+
+.steps pre {
+  margin: 0.5rem 0 0.3rem;
+}
+
+.terms {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.4rem 1.2rem;
+}
+
+.terms dt {
+  font-weight: 600;
+}
+
+.terms dd {
+  margin: 0;
+  color: var(--muted);
+}
+
+/* The diagram takes its colours from the page, so it follows light and dark. */
+.diagram {
+  margin: 0.5rem 0 1.5rem;
+}
+
+.diagram svg {
+  width: 100%;
+  height: auto;
+}
+
+.diagram rect {
+  fill: var(--panel);
+  stroke: var(--line);
+  stroke-width: 1.5;
+}
+
+.diagram .gateway rect {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.diagram text {
+  fill: var(--fg);
+  font:
+    600 14px system-ui,
+    sans-serif;
+  text-anchor: middle;
+}
+
+.diagram text.small {
+  fill: var(--muted);
+  font-weight: 400;
+  font-size: 12px;
+}
+
+.diagram .edge {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.5;
+}
+
+.diagram .arrowhead {
+  fill: var(--muted);
+}
+
+/* The weights 6, 3 and 1 drawn as the shares of slot time they give when all three wait. */
+.shares {
+  display: flex;
+  height: 2.4rem;
+  border-radius: 8px;
+  overflow: hidden;
+  margin: 1.2rem 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.shares .bar {
+  display: flex;
+  align-items: center;
+  padding: 0 0.7rem;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.shares .a {
+  flex: 6;
+  background: var(--a);
+}
+
+.shares .b {
+  flex: 3;
+  background: var(--b);
+}
+
+.shares .c {
+  flex: 1;
+  background: var(--c);
+}
+
+footer {
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+footer p {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 1.2rem 1.25rem 2rem;
+}
+
+@media (max-width: 600px) {
+  .terms {
+    grid-template-columns: 1fr;
+  }
+
+  .terms dd {
+    margin-bottom: 0.5rem;
+  }
+}
