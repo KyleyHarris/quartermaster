@@ -180,6 +180,9 @@ and the repository names no one (D-007).
 **Amended, 2026-12-04:** "the repository names no one" said more than D-007 does. What holds is
 that no file in the repository names a person; the author of each commit is public by intent.
 
+**Superseded, 2026-12-10,** by D-021: the licence is now PolyForm Noncommercial or PolyForm Small
+Business, at the user's choice. What D-008 released under MIT stays under it.
+
 ## D-009 The manifest is TOML
 
 **Status:** Decided, 2026-12-04.
@@ -507,3 +510,37 @@ them it has to read the manifest.
 - **Considered: each setup reading the TOML itself.** Lost because a second reader could read the
   file otherwise than the gateway does (a default filled in, a role resolved), and the setup would
   then check its records against a manifest the gateway does not serve.
+
+## D-021 Free for the small, paid for by the large: PolyForm Noncommercial or Small Business
+
+**Status:** Decided, 2026-12-10. Supersedes D-008 for every version after commit 809c52c.
+
+The software is free for people and organisations that cannot be expected to pay, and asks
+those that can to pay. From the next commit it is offered under either of two licences, at the
+user's choice, with the official texts kept unchanged in `LICENSES/`:
+
+- **PolyForm Noncommercial 1.0.0:** personal use with no commercial application, and use by
+  charities, schools, public research, public safety and health, environmental and government
+  organisations.
+- **PolyForm Small Business 1.0.0:** use for a company with fewer than 100 people and less than
+  1,000,000 USD (2019, adjusted for inflation) of revenue in the prior tax year.
+
+Any other use needs a commercial licence from the licensor, asked for through an issue. The
+versions released under MIT, up to and including 809c52c, stay available under MIT: a licence
+already granted cannot be taken back, and nothing here tries to.
+
+- **Considered: PolyForm Small Business alone.** Lost because its text names only small
+  businesses as a permitted purpose: a person using it at home, or a charity or school of any
+  size, would have no licence, which is the opposite of being free where people cannot afford it.
+- **Considered: staying MIT and asking for donations.** Lost because it gives a large company no
+  reason to pay.
+- **Considered: AGPL with a commercial licence.** Lost because it lets a large company use the
+  software free as long as it publishes its changes, which a company running it inside its own
+  network never has to do.
+- **Considered: Business Source License.** Lost because each version turns into an open source
+  licence after a few years, and its permitted use has to be written as a custom grant, where
+  the PolyForm texts are standard and already reviewed.
+
+It is no longer an open source licence in the Open Source Initiative's sense; the repository
+calls it source available.
+

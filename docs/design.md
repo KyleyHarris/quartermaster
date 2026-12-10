@@ -230,7 +230,8 @@ are recorded in D-017.
 5. **Reaching the cloud models:** answered: the provider's signed-in command-line program, run
    for each call (D-013).
 6. **Non-model backends:** the request and answer shape for a service such as text recognition.
-7. **The licence** for this repository. Answered: MIT (D-008).
+7. **The licence** for this repository. Answered: PolyForm Noncommercial or PolyForm Small
+   Business, at the user's choice (D-021; D-008, MIT, before it).
 8. **How it is started and stopped** on the machine: answered in D-011. What the up and down
    scripts need is settled when there is a program to start.
 9. **How a request lowers its own weight** (D-003): where in the request the lower weight is

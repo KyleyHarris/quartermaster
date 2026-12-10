@@ -58,4 +58,7 @@ and in the workflow. Examples use invented names.
 
 ## Licence
 
-MIT. See `LICENSE`.
+Source available, free for personal and noncommercial use and for small businesses: your choice
+of PolyForm Noncommercial 1.0.0 or PolyForm Small Business 1.0.0. A larger company needs a
+commercial licence; open an issue to ask for one. Versions up to and including commit 809c52c
+were released under MIT and stay available under it. See `LICENSE` (D-021).
