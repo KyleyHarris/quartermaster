@@ -17,6 +17,10 @@ step "the check's own tests"
 if bash scripts/tests/check-personal.sh >/tmp/qm-check-tests.$$ 2>&1; then tail -1 /tmp/qm-check-tests.$$; else cat /tmp/qm-check-tests.$$; fail=1; fi
 rm -f /tmp/qm-check-tests.$$
 
+step "the release notes script's tests"
+if bash scripts/tests/release-notes.sh >/tmp/qm-notes-tests.$$ 2>&1; then tail -1 /tmp/qm-notes-tests.$$; else cat /tmp/qm-notes-tests.$$; fail=1; fi
+rm -f /tmp/qm-notes-tests.$$
+
 step "shell scripts parse"
 for f in scripts/*.sh scripts/tests/*.sh .githooks/* .engineroom/up .engineroom/down; do bash -n "$f" || fail=1; done
 [ "$fail" -eq 0 ] && echo "  ok"

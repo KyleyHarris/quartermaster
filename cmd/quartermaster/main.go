@@ -4,6 +4,7 @@
 //	                    [-log FILE [-log-mb N] [-log-keep N]]   run the gateway
 //	quartermaster check -manifest FILE [-json]             check a manifest and say what it defines
 //	quartermaster key new NAME                             make a key and print its manifest line
+//	quartermaster version                                  say which build this is
 package main
 
 import (
@@ -35,6 +36,7 @@ const usage = `usage:
                       [-log FILE [-log-mb N] [-log-keep N]]
   quartermaster check -manifest FILE [-json]
   quartermaster key new NAME
+  quartermaster version
 `
 
 func main() {
@@ -54,6 +56,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return check(args[1:], stdout, stderr)
 	case "key":
 		return key(args[1:], stdout, stderr)
+	case "version":
+		// The same name the live view shows, so a person can tell which build answers without
+		// signing in to it. It takes no arguments; anything after it is a usage error.
+		if len(args) > 1 {
+			fmt.Fprint(stderr, usage)
+			return 2
+		}
+		fmt.Fprintf(stdout, "quartermaster %s\n", build())
+		return 0
 	default:
 		fmt.Fprintf(stderr, "quartermaster: unknown command %q\n%s", args[0], usage)
 		return 2
@@ -335,10 +346,12 @@ func serve(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// build names what the binary was built from, for the live view, as a short commit where one is
-// known: the commit of the checkout it was built in, marked when the checkout had changes, or the
-// commit a pseudo-version names (an install of a commit rather than a release). A release's own
-// version is shown as it is. "unknown" when the build recorded none of these.
+// build names what the binary was built from, for the live view and the version command. A release
+// is named by its version: an install of a tagged commit, or a build of a clean checkout at a tag,
+// which is how the release workflow builds (D-027). Anything else is a short commit: the commit of
+// the checkout it was built in, marked when the checkout had changes, or the commit a
+// pseudo-version names (an install of a commit rather than a release). "unknown" when the build
+// recorded none of these.
 func build() string {
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
@@ -356,8 +369,14 @@ func build() string {
 	return describeBuild(info.Main.Version, rev, dirty)
 }
 
-// pseudoVersion matches a Go pseudo-version and takes the commit at its end.
-var pseudoVersion = regexp.MustCompile(`-\d{14}-([0-9a-f]{12})(?:\+dirty)?$`)
+// pseudoVersion matches a Go pseudo-version and takes the commit at its end: the form before any
+// release ("v0.0.0-20261210051431-a65e649d6100") and the forms after one, whose time follows a dot
+// ("v0.1.1-0.20261212000000-abcdefabcdef", "v0.2.0-rc.1.0.20261212000000-abcdefabcdef").
+var pseudoVersion = regexp.MustCompile(`[-.]\d{14}-([0-9a-f]{12})(?:\+dirty)?$`)
+
+// releaseVersion matches a release's version, a pre-release included ("v0.2.0-rc.1"): no
+// pseudo-version part and no "+dirty", which Go adds when the checkout had changes.
+var releaseVersion = regexp.MustCompile(`^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$`)
 
 // describeBuild is build's choice, apart from where the facts come from, so it can be tested.
 func describeBuild(version, rev string, dirty bool) string {
@@ -370,6 +389,9 @@ func describeBuild(version, rev string, dirty bool) string {
 	switch {
 	case rev != "" && dirty:
 		return short(rev) + " (changed)"
+	case releaseVersion.MatchString(version) && !pseudoVersion.MatchString(version):
+		// Before the commit: a release built from its tag carries both, and is named as a release.
+		return version
 	case rev != "":
 		return short(rev)
 	case pseudoVersion.MatchString(version):
