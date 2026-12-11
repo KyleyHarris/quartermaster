@@ -636,3 +636,20 @@ Nobody pushes to main directly, the administrator included, and main cannot be f
 deleted. No approving review is required, because one person maintains it; the check is the
 gate.
 
+## D-026 Releases are version tags on main, starting at v0.1.0
+
+**Status:** Decided, 2026-12-11.
+
+A release is an annotated tag `vMAJOR.MINOR.PATCH` on a merge commit of main, with its notes on
+the repository's releases page. The first is v0.1.0: the local gateway as D-016 to D-025 describe
+it. `go install .../cmd/quartermaster@latest` then installs the newest release rather than
+whatever main holds, and the live view names the release an installed build came from.
+
+The major version stays 0 while the manifest format and the routes may still change, which the
+cloud roles (D-010) are likely to do. A change that makes a working manifest or client fail
+raises the minor version and says so in the release notes.
+
+- **Considered: no releases, main is the release.** Lost because `@latest` then follows every
+  merge, and nobody can name the build they run or go back to it.
+- **Considered: starting at v1.0.0.** Lost because a 1 promises a manifest and routes that do not
+  change, before the cloud roles have shaped them.
