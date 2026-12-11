@@ -5,6 +5,10 @@ adds a line under Unreleased; a release moves those lines under its version (REA
 
 ## Unreleased
 
+## v0.1.1 (2026-12-11)
+
+The first release published by the release workflow, with programs to download.
+
 - `quartermaster version` says which build a binary is: a release by its version, otherwise its
   commit.
 - A build of a release's tag is named by the release, in `version` and in the live view, even

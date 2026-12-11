@@ -4,7 +4,7 @@ A small gateway that shares one machine's local models fairly between the progra
 
 How it works and how to start: https://kyleyharris.github.io/quartermaster/
 
-**Status: v0.1.0, the local gateway.** It serves local models by weighted shares, with client
+**Status: v0.1.1, the local gateway.** It serves local models by weighted shares, with client
 keys, local grades, the pause switch and a live view in the browser. Cloud requests come next
 (D-010). Releases and their notes: https://github.com/KyleyHarris/quartermaster/releases (D-026).
 See `docs/design.md` for the design and the questions it leaves open, and `docs/decisions.md`
