@@ -32,7 +32,7 @@ func runWith(args ...string) (code int, stdout, stderr string) {
 
 const example = "../../examples/manifest.toml"
 
-// A command line that is not one of the three forms says how to use the program and exits 2,
+// A command line that is not one of the four forms says how to use the program and exits 2,
 // the conventional code for a usage error, so a script can tell it from a failed run.
 func TestUsageErrors(t *testing.T) {
 	cases := [][]string{
@@ -46,6 +46,7 @@ func TestUsageErrors(t *testing.T) {
 		{"key", "old", "app-a"},
 		{"key", "new", "app-a", "extra"},
 		{"serve"},
+		{"version", "extra"},
 	}
 	for _, args := range cases {
 		code, _, stderr := runWith(args...)
@@ -623,6 +624,16 @@ roles  = ["general"]
 }
 
 // The live view shows a short commit wherever one is known, and a release's version as it is.
+// version prints the build's name on one line and exits 0, so a script can read which build a
+// binary is. A test binary records no commit or version of its own, so the name is "unknown"; what
+// that name is for a real build is TestDescribeBuild's.
+func TestVersion(t *testing.T) {
+	code, stdout, stderr := runWith("version")
+	if code != 0 || stdout != "quartermaster "+build()+"\n" || stderr != "" {
+		t.Errorf("version: exit %d, stdout %q, stderr %q; want 0 and %q", code, stdout, stderr, "quartermaster "+build()+"\n")
+	}
+}
+
 func TestDescribeBuild(t *testing.T) {
 	cases := []struct {
 		version, rev string
@@ -633,6 +644,15 @@ func TestDescribeBuild(t *testing.T) {
 		{"(devel)", "809c52cd4a28ffff", false, "809c52c"},
 		{"v0.0.0-20261209205805-809c52cd4a28", "", false, "809c52c"},
 		{"v1.2.0", "", false, "v1.2.0"},
+		// A clean checkout at a tag, as the release workflow builds it: the release, not the commit.
+		{"v0.1.0", "812e5ce152668fb2", false, "v0.1.0"},
+		{"v0.2.0-rc.1", "812e5ce152668fb2", false, "v0.2.0-rc.1"},
+		// The same checkout with changes is not the release.
+		{"v0.1.0+dirty", "812e5ce152668fb2", true, "812e5ce (changed)"},
+		// A commit after a release is its commit, not taken for a release.
+		{"v0.1.1-0.20261212000000-abcdefabcdef", "abcdefabcdef0000", false, "abcdefa"},
+		{"v0.1.1-0.20261212000000-abcdefabcdef", "", false, "abcdefa"},
+		{"v0.2.0-rc.1.0.20261212000000-abcdefabcdef", "", false, "abcdefa"},
 		{"(devel)", "", false, "unknown"},
 		{"", "", false, "unknown"},
 	}

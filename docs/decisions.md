@@ -653,3 +653,35 @@ raises the minor version and says so in the release notes.
   merge, and nobody can name the build they run or go back to it.
 - **Considered: starting at v1.0.0.** Lost because a 1 promises a manifest and routes that do not
   change, before the cloud roles have shaped them.
+
+## D-027 A release is published by a workflow when its tag is pushed
+
+**Status:** Decided, 2026-12-11.
+
+Pushing a version tag is the release. The release workflow (`.github/workflows/release.yml`)
+refuses a tag that is not a version, is not on main, or has no notes in `CHANGELOG.md`; then it
+runs the gate, builds the program for macOS and Linux on arm64 and amd64, checks that the build
+names itself as the release, writes `SHA256SUMS`, records a build provenance attestation for each
+archive, and publishes the release as a draft that is made public once every file is attached.
+
+- **Notes come from `CHANGELOG.md`.** A pull request that changes what the program does adds a
+  line under `## Unreleased`; a release is a pull request that moves them under the version's
+  heading, then the tag. `scripts/release-notes.sh` takes the section out, and fails when there is
+  none, so a tag pushed early publishes nothing.
+- **Releases cannot change once published.** Version tags are protected by a ruleset: they cannot
+  be moved or deleted. The repository's immutable releases setting keeps a published release's
+  files as they were published.
+- **A build says which it is.** `quartermaster version` and the live view name a release by its
+  version, including a build of a clean checkout at its tag, which also knows its commit; any other
+  build is named by its commit.
+- **The real gateway runs releases; development runs checkouts.** A machine that serves clients
+  installs a release; a checkout under development runs its own build on its own ports (D-011).
+
+- **Considered: a release tool such as GoReleaser.** Lost because four builds, an archive each and
+  a checksum file are a dozen lines of shell, which the gate can read and no tool's configuration
+  has to be learned for.
+- **Considered: keeping releases by hand.** Lost because nothing then checks that the tag is on
+  main and passes the gate, the notes are written twice, and there are no programs to download.
+- **Considered: signing with a key I keep.** Lost because the attestation is signed through the
+  workflow's own identity, with no key to keep or lose, and anyone can check it with
+  `gh attestation verify`.

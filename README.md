@@ -35,6 +35,7 @@ bin/quartermaster key new app-a            # a client key, shown once, and its m
 bin/quartermaster key new admin            # the administration key, for pausing
 bin/quartermaster key new viewer           # the viewer key, for watching the live view and nothing else
 bin/quartermaster check -manifest FILE     # check a manifest and say what it defines (-json for a program)
+bin/quartermaster version                  # which build this is: a release, or a commit
 bin/quartermaster serve -manifest FILE -listen 127.0.0.1:PORT
 bin/quartermaster serve -manifest FILE -listen 127.0.0.1:PORT -log FILE   # the log in a file, kept under 40 MiB
 bin/quartermaster serve -manifest FILE -listen 127.0.0.1:PORT -ui 127.0.0.1:UIPORT  # with the live view
@@ -76,6 +77,21 @@ its live view on the slot's `ui` port, and `.engineroom/down` stops it. The mani
 
 Changes reach main only through a pull request whose `verify` check passed (D-025). The help
 site is `site/`, published to GitHub Pages when main changes it (D-024).
+
+## Releases
+
+Each release is a version tag on main, with notes, checksums and programs for macOS and Linux on
+the releases page (D-026, D-027). A pull request that changes what the program does adds a line
+under `## Unreleased` in `CHANGELOG.md`. To release:
+
+1. A pull request that moves those lines under a new heading, `## vX.Y.Z (date)`.
+2. Once it merges, tag the merge commit with an annotated tag `vX.Y.Z` and push the tag.
+3. The release workflow checks the tag is on main and has notes, runs the gate, builds, writes
+   `SHA256SUMS`, records each archive's build provenance and publishes the release.
+
+To check a downloaded archive: `sha256sum -c SHA256SUMS --ignore-missing`, and
+`gh attestation verify ARCHIVE --repo KyleyHarris/quartermaster`. Version tags cannot be moved or
+deleted once pushed.
 
 This repository is public. Nothing personal may enter it: `scripts/check-personal.sh` refuses
 home paths, private host names, addresses, email addresses and credentials, at commit, at push
